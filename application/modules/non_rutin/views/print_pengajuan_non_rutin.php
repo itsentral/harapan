@@ -154,12 +154,6 @@ $nm_department = $get_department->name;
 				<td class="mid" width='33%'><?= $header[0]->nm_user; ?></td>
 				<td colspan="3"></td>
 			</tr>
-			<tr>
-				<td class="mid" width='15%'>COA</td>
-				<td class="mid" width='2%'>:</td>
-				<td class="mid" width='33%'><?= $header[0]->nm_coa; ?></td>
-				<td colspan="3"></td>
-			</tr>
 		</thead>
 	</table><br>
 	<table class="gridtable" width='100%' border='1' cellpadding='2'>
@@ -170,6 +164,7 @@ $nm_department = $get_department->name;
 				<th class='text-center' style='width: 15%;'>Spesifikasi</th>
 				<th class='text-center' style='width: 7%;'>Qty</th>
 				<th class='text-center' style='width: 7%;'>Satuan</th>
+				<th class='text-center' style='width: 13%;'>COA</th>
 				<th class='text-center' style='width: 8%;'>Est Harga</th>
 				<th class='text-center' style='width: 8%;'>Est Total Harga</th>
 				<th class='text-center' style='width: 10%;'>Tgl Dibutuhkan</th>
@@ -192,6 +187,7 @@ $nm_department = $get_department->name;
 					echo "<td align='left'>" . strtoupper($valx['spec']) . "</td>";
 					echo "<td align='right'>" . number_format($valx['qty'], 2) . "</td>";
 					echo "<td align='center'>" . $nm_satuan . "</td>";
+					echo "<td align='left'>" . (isset($valx['nm_coa']) ? $valx['nm_coa'] : '') . "</td>";
 					echo "<td align='right'>" . number_format($valx['harga']) . "</td>";
 					echo "<td align='right'>" . number_format($valx['qty'] * $valx['harga']) . "</td>";
 					echo "<td align='center'>" . $tgl_dibutuhkan . "</td>";

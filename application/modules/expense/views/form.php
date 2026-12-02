@@ -36,6 +36,7 @@ if (!isset($data->departement)) {
 		margin-bottom: 15px;
 		border-bottom: 2px solid #e7eaec;
 	}
+
 	.table-detail thead th {
 		background-color: #3c8dbc;
 		color: #ffffff;
@@ -43,9 +44,11 @@ if (!isset($data->departement)) {
 		vertical-align: middle;
 		border: 1px solid #367fa9;
 	}
+
 	.table-detail tbody td {
 		vertical-align: middle;
 	}
+
 	.table-detail tfoot td {
 		font-weight: bold;
 		vertical-align: middle;
@@ -155,9 +158,8 @@ if (!isset($data->departement)) {
 
 		<div class="row" style="margin-bottom: 10px;">
 			<div class="col-md-12">
-				<button class="btn btn-info btn-sm stsview" type="button" onclick="add_kasbon()" id="add-kasbon">
-					<i class="fa fa-user"></i> Expense Kasbon
-				</button>
+				<?php /* Tombol "Expense Kasbon" disembunyikan: kasbon sekarang wajib PR Non PO dan
+				dipertanggungjawabkan lewat tombol "Pertanggungjawaban Kasbon" di halaman list Expense. */ ?>
 				<button class="btn btn-success btn-sm stsview pull-right" type="button" onclick="add_detail()" id="add-material">
 					<i class="fa fa-plus"></i> Tambah Item Expense
 				</button>
@@ -396,123 +398,437 @@ if (!isset($data->departement)) {
 	</div>
 </div>
 <?= form_close() ?>
-	<?php
-	$datacombocoa = "";
-	foreach ($data_budget as $keys => $val) {
-		$datacombocoa .= "<option value='" . $keys . "'>" . $val . "</option>";
+<?php
+$datacombocoa = "";
+foreach ($data_budget as $keys => $val) {
+	$datacombocoa .= "<option value='" . $keys . "'>" . $val . "</option>";
+}
+
+$datacoa = "";
+foreach ($option_coa as $keys => $val) {
+	$datacoa .= "<option value='" . $keys . "'>" . $val . "</option>";
+}
+?>
+<script src="<?= base_url('assets/js/number-divider.min.js') ?>"></script>
+<script type="text/javascript">
+	var url_save = siteurl + 'expense/save/';
+	var url_approve = siteurl + 'expense/approve/';
+	var nomor = parseInt("<?= $idd ?>");
+	$('.divide').divide();
+	$('.select2').select2();
+
+	var stsview = '<?= isset($stsview) ? $stsview : '' ?>';
+	if (stsview == 'view' || stsview == 'approval') {
+		$(".stsview").addClass("hidden");
+		$("#frm_data input:not([type=hidden]), #frm_data select, #frm_data textarea").prop("disabled", true);
 	}
 
-	$datacoa = "";
-	foreach ($option_coa as $keys => $val) {
-		$datacoa .= "<option value='" . $keys . "'>" . $val . "</option>";
-	}
-	?>
-	<script src="<?= base_url('assets/js/number-divider.min.js') ?>"></script>
-	<script type="text/javascript">
-		var url_save = siteurl + 'expense/save/';
-		var url_approve = siteurl + 'expense/approve/';
-		var nomor = parseInt("<?= $idd ?>");
-		$('.divide').divide();
-		$('.select2').select2();
+	$(function() {
+		$(".tanggal").datepicker({
+			todayHighlight: true,
+			format: "yyyy-mm-dd",
+			showInputs: true,
+			autoclose: true
+		});
+	});
 
-		var stsview = '<?= isset($stsview) ? $stsview : '' ?>';
-		if (stsview == 'view' || stsview == 'approval') {
-			$(".stsview").addClass("hidden");
-			$("#frm_data input:not([type=hidden]), #frm_data select, #frm_data textarea").prop("disabled", true);
+	// Cek apakah ada kasbon yang perlu ditampilkan
+	var totalKasbon = parseFloat($("#total_kasbon").val()) || 0;
+	var grandTotal = parseFloat($("#grand_total").val()) || 0;
+
+	// Jika ada kasbon, tampilkan baris yang tersembunyi
+	if (totalKasbon > 0 || grandTotal !== 0) {
+		$("#total_kasbon_row").show();
+		$("#selisih_row").show();
+	}
+
+	// Save Expense
+	$('#frm_data').on('submit', function(e) {
+		e.preventDefault();
+		var errors = "";
+
+		// Ambil nilai dari input yang akan divalidasi
+		var grandTotal = parseFloat($("#grand_total").val()) || 0;
+		var totalExpense = parseFloat($("#total_expense").val()) || 0;
+		var totalKasbon = parseFloat($("#total_kasbon").val()) || 0;
+
+		// Validasi form input yang sudah ada
+		if ($("#informasi").val() == "") errors = "Keterangan tidak boleh kosong";
+		if ($("#coa").val() == "0") errors = "Jenis Expense tidak boleh kosong";
+		if ($("#tgl_doc").val() == "") errors = "Tanggal Transaksi tidak boleh kosong";
+
+		// Validasi selisih
+		// if (grandTotal > 0) {
+		// 	errors = "Selisih harus 0!";
+		// } else if (grandTotal < 0 && totalExpense <= totalKasbon) {
+		// 	errors = "Selisih minus hanya diperbolehkan jika Total Expense lebih besar dari Total Kasbon!";
+		// }
+
+		// Jika ada error, tampilkan SweetAlert dan hentikan submit
+		if (errors !== "") {
+			swal(errors);
+			return false;
 		}
 
-		$(function() {
-			$(".tanggal").datepicker({
-				todayHighlight: true,
-				format: "yyyy-mm-dd",
-				showInputs: true,
-				autoclose: true
+		// Konfirmasi sebelum menyimpan data
+		swal({
+			title: "Anda Yakin?",
+			text: "Data Akan Disimpan!",
+			type: "info",
+			showCancelButton: true,
+			confirmButtonText: "Ya, simpan!",
+			cancelButtonText: "Tidak!",
+			closeOnConfirm: false,
+			closeOnCancel: true
+		}, function(isConfirm) {
+			if (isConfirm) {
+				var formdata = new FormData($('#frm_data')[0]);
+				$.ajax({
+					url: url_save,
+					dataType: "json",
+					type: 'POST',
+					data: formdata,
+					processData: false,
+					contentType: false,
+					success: function(msg) {
+						if (msg['save'] == '1') {
+							swal({
+								title: "Sukses!",
+								text: "Data Berhasil Disimpan",
+								type: "success",
+								timer: 1500,
+								showConfirmButton: false
+							});
+							window.location.reload();
+						} else {
+							swal({
+								title: "Gagal!",
+								text: "Data Gagal Disimpan",
+								type: "error",
+								timer: 1500,
+								showConfirmButton: false
+							});
+						}
+						console.log(msg);
+					},
+					error: function(msg) {
+						swal({
+							title: "Gagal!",
+							text: "Ajax Data Gagal Diproses",
+							type: "error",
+							timer: 1500,
+							showConfirmButton: false
+						});
+						console.log(msg);
+					}
+				});
+			}
+		});
+	});
+
+
+	function cektotal(id) {
+		var sqty = $("#qty_" + id).val();
+		var pref = $("#harga_" + id).val();
+		var subtotal = (parseFloat(sqty) * parseFloat(pref));
+		$("#expense_" + id).val(subtotal);
+		var sum = 0;
+		$('.subtotal').each(function() {
+			sum += Number($(this).val());
+		});
+		$("#total_expense").val(sum);
+		var sumkasbon = 0;
+		$('.subkasbon').each(function() {
+			sumkasbon += Number($(this).val());
+		});
+		$("#total_kasbon").val(sumkasbon);
+		$("#grand_total").val(Number(sumkasbon) - Number(sum));
+		var grandTotal = $("#grand_total").val(grandTotal);
+
+		var totalExpense = $("#total_expense").val()
+		if (totalExpense > 0) {
+			if (grandTotal > 0) {
+				$("#initial_grand_total").val(grandTotal);
+
+				$("#pengembalian").show();
+				$("#kontrol_row").show();
+				$("input[name='pengembalian']").prop("required", true).prop("disabled", false);
+				$("input[name='kontrol']").prop("required", true).prop("disabled", false);
+
+				$("input[name='pengembalian']").off("change").on("change", function() {
+					if ($(this).val() == "2") {
+						$("input[name='bukti_pengembalian']").prop("required", true).prop("disabled", false);
+					} else {
+						$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
+					}
+				});
+			} else {
+				$("#pengembalian").hide();
+				$("#kontrol_row").hide();
+				$("input[name='pengembalian']").prop("required", false).prop("disabled", true);
+				$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
+				$("input[name='kontrol']").prop("required", false).prop("disabled", true);
+			}
+		} else {
+			$("#pengembalian").hide();
+			$("#kontrol_row").hide();
+			$("input[name='pengembalian']").prop("required", false).prop("disabled", true);
+			$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
+			$("input[name='kontrol']").prop("required", false).prop("disabled", true);
+		}
+	}
+
+	function updateGrandTotal() {
+		var initialGrandTotal = parseFloat($("#initial_grand_total").val()) || 0;
+		var kontrolVal = parseFloat($("#kontrol").val()) || 0;
+		var newGrandTotal = initialGrandTotal - kontrolVal;
+		$("#grand_total").val(newGrandTotal);
+	}
+
+	function add_kasbon() {
+		var nama = $("#nama").val();
+		var departement = $("#departement").val();
+
+		$.ajax({
+			url: siteurl + 'expense/get_kasbon/' + nama + '/' + departement + '/<?= (isset($data->no_doc) ? $data->no_doc : ""); ?>',
+			type: "POST",
+			dataType: "json",
+			success: function(data) {
+				var tbody = '';
+				for (var i = 0; i < data.length; i++) {
+					tbody += '<tr>';
+					tbody += '<td>' + (i + 1) + '</td>';
+					tbody += '<td>' + data[i].no_doc + '</td>';
+					tbody += '<td>' + data[i].tgl_doc + '</td>';
+					tbody += '<td>' + data[i].keperluan + '</td>';
+					tbody += '<td>' + data[i].keterangan + '</td>';
+					tbody += '<td>' + data[i].jumlah_kasbon + '</td>';
+					tbody += '<td style="display:none">' + data[i].bank_id + '</td>';
+					tbody += '<td style="display:none">' + data[i].accnumber + '</td>';
+					tbody += '<td style="display:none">' + data[i].accname + '</td>';
+					tbody += '<td style="display:none">' + data[i].id + '</td>';
+					tbody += '<td><button class="btn btn-primary btn-sm" onclick="selectKasbon(' + i + ')">Pilih</button></td>';
+					tbody += '</tr>';
+				}
+				$('#tableKasbon tbody').html(tbody);
+				$('#modalKasbon').modal('show');
+			},
+			error: function() {
+				swal({
+					title: "Error Message !",
+					text: 'Connection Time Out. Please try again..',
+					type: "warning",
+					timer: 3000,
+					showCancelButton: false,
+					showConfirmButton: false,
+					allowOutsideClick: false
+				});
+			}
+		});
+	}
+
+	function selectKasbon(index) {
+		var row = $('#tableKasbon tbody tr').eq(index);
+		var no_doc = row.find('td').eq(1).text();
+		var tgl_doc = row.find('td').eq(2).text();
+		var keperluan = row.find('td').eq(3).text();
+		var keterangan = row.find('td').eq(4).text();
+		var jumlah = row.find('td').eq(5).text();
+		var bank_id = row.find('td').eq(6).text();
+		var accnumber = row.find('td').eq(7).text();
+		var accname = row.find('td').eq(8).text();
+		var id = row.find('td').eq(9).text();
+
+		var nomor = $('.kasbonrow').length + 1;
+		var datacoa = "<?= $datacoa ?>";
+
+		var Rows = "<tr id='tr1_" + nomor + "' class='delAll kasbonrow'>";
+		Rows += "<td data-header='#'><input type='hidden' name='id_kasbon[]' id='id_kasbon_" + nomor + "' value='" + no_doc + "'>";
+		Rows += "<input type='hidden' name='detail_id[]' id='raw_id_" + nomor + "' value='" + nomor + "'>";
+		Rows += "<input type='hidden' name='id_detail[]' id='id_detail_" + nomor + "' value='" + nomor + "'>";
+		Rows += nomor + " </td>";
+		Rows += "<td data-header='COA'>";
+		Rows += "<select name='coa[]' id='coa_" + nomor + "' class='form-control select' readonly><?= $datacoa ?></select>";
+		Rows += "</td>";
+		Rows += "<td data-header='Tanggal'>";
+		Rows += "<input type='text' class='form-control tanggal input-sm' name='tanggal[]' id='tanggal_" + nomor + "' tabindex='-1' readonly value='" + tgl_doc + "' />";
+		Rows += "</td>";
+		Rows += "<td data-header='Barang / Jasa'>";
+		Rows += "<textarea class='form-control' name='deskripsi[]' id='deskripsi_" + nomor + "' readonly>" + keperluan + "</textarea>";
+		Rows += "<input type='hidden' class='form-control input-sm' name='id_expense_detail[]' id='id_expense_detail_" + nomor + "' value='' />";
+		Rows += "</td>";
+		Rows += "<td data-header='Spesifikasi'>";
+		Rows += "<textarea class='form-control' name='keterangan[]' id='keterangan_" + nomor + "' readonly>" + keterangan + "</textarea>";
+		Rows += "</td>";
+		Rows += "<td data-header='Qty'>";
+		Rows += "<input type='text' class='form-control divide input-sm' name='qty[]' value='1' id='qty_" + nomor + "' tabindex='-1' readonly />";
+		Rows += "</td>";
+		Rows += "<td data-header='Harga Satuan'>";
+		Rows += "<input type='text' class='form-control divide input-sm' name='harga[]' value='" + jumlah + "' id='harga_" + nomor + "' tabindex='-1' readonly />";
+		Rows += "</td>";
+		Rows += "<td data-header='Expense'>";
+		Rows += "<input type='hidden' class='form-control divide input-sm subtotal' name='expense[]' id='expense_" + nomor + "' tabindex='-1' readonly />";
+		Rows += "<input type='text' class='form-control divide input-sm subkasbon' name='kasbon[]' value='" + jumlah + "' id='kasbon_" + nomor + "' readonly />";
+		Rows += "</td>";
+		Rows += "<td align='center'>";
+		Rows += "<button type='button' class='btn btn-danger btn-xs' data-toggle='tooltip' onClick='delDetail(" + nomor + ")' title='Hapus data'><i class='fa fa-close'></i> Hapus</button>";
+		Rows += "</td>";
+		Rows += "</tr>";
+
+		//isi data rekening
+		$('#bank_id').val(bank_id);
+		$('#accnumber').val(accnumber);
+		$('#accname').val(accname);
+		$('#no_doc_kasbon').val(no_doc);
+		$('#idKasbon').val(id);
+
+		//showhide & disabled total kasbon dan selisih
+		if (id != null) {
+			$("#total_kasbon_row").show()
+			$("#selisih_row").show()
+			$("#total_kasbon").prop("disabled", false);
+			$("#grand_total").prop("disabled", false);
+		}
+
+		$('#detail_body').append(Rows);
+		$('#modalKasbon').modal('hide');
+		$(".divide").divide();
+		cektotal(); // Perbarui total setelah menambahkan kasbon
+	}
+
+	function add_detail() {
+		var nomor = $("#detail_body tr").length + 1; // Hitung jumlah baris
+		var datacombocoa = "<?= $datacombocoa ?>";
+		var datacoa = "<?= $datacoa ?>";
+		var Rows = "<tr id='tr1_" + nomor + "' class='delAll'>";
+		Rows += "<td data-header='#'><input type='hidden' name='id_kasbon[]' id='id_kasbon_" + nomor + "' value=''>";
+		Rows += "<input type='hidden' name='detail_id[]' id='raw_id_" + nomor + "' value='" + nomor + "' class='dtlloop'>";
+		Rows += "<input type='hidden' name='id_detail[]' id='id_detail_" + nomor + "' value='" + nomor + "' class='dtlloop'>";
+		Rows += nomor + "</td>";
+		Rows += "<td data-header='Jenis'>";
+		Rows += "<select name='coa[]' id='coa_" + nomor + "' required='required' class='form-control select2'><?= $datacoa ?></select>";
+		Rows += "</td>";
+		Rows += "<td data-header='Tanggal'>";
+		Rows += "<input type='text' class='form-control tanggal input-sm' placeholder='Tanggal' name='tanggal[]' id='tanggal_" + nomor + "' />";
+		Rows += "</td>";
+		Rows += "<td data-header='Barang / Jasa'>";
+		Rows += "<textarea class='form-control' placeholder='Barang/Jasa' name='deskripsi[]' id='deskripsi_" + nomor + "'></textarea>";
+		Rows += "<input type='hidden' class='form-control input-sm' name='id_expense_detail[]' id='id_expense_detail_" + nomor + "' value='' />";
+		Rows += "</td>";
+		Rows += "<td data-header='Spesifikasi'>";
+		Rows += "<textarea class='form-control' placeholder='Spesifikasi' name='keterangan[]' id='keterangan_" + nomor + "'></textarea>";
+		Rows += "</td>";
+		Rows += "<td data-header='Qty'>";
+		Rows += "<input type='text' class='form-control divide input-sm' name='qty[]' id='qty_" + nomor + "' onblur='cektotal(" + nomor + ")'/>";
+		Rows += "</td>";
+		Rows += "<td data-header='Harga Satuan'>";
+		Rows += "<input type='text' class='form-control divide input-sm' name='harga[]' id='harga_" + nomor + "' onblur='cektotal(" + nomor + ")' />";
+		Rows += "</td>";
+		Rows += "<td data-header='Expense'>";
+		Rows += "<input type='text' class='form-control divide input-sm subtotal' name='expense[]' id='expense_" + nomor + "' tabindex='-1' readonly />";
+		Rows += "<input type='hidden' class='form-control divide input-sm subkasbon' name='kasbon[]' id='kasbon_" + nomor + "' readonly />";
+		Rows += "</td>";
+		Rows += "<th align='center' th scope='row'>";
+		Rows += "<button type='button' class='btn btn-danger btn-xs' data-toggle='tooltip' onClick='delDetail(" + nomor + ")' title='Hapus data'><i class='fa fa-close'></i> Hapus</button>";
+		Rows += "</th>";
+		Rows += "</tr>";
+		$('#detail_body').append(Rows);
+		$("#tanggal_" + nomor).focus();
+		$(".tanggal").datepicker({
+			todayHighlight: true,
+			format: "yyyy-mm-dd",
+			showInputs: true,
+			autoclendif: true,
+		});
+		$('.select2').select2();
+		$(".divide").divide();
+		cektotal();
+	}
+
+	function delDetail(row) {
+		var idKasbon = $('#idKasbon').val()
+
+		$('#tr1_' + row).remove();
+
+		$('#detail_body tr').each(function(index) {
+			var newRowNum = index + 1;
+			$(this).attr('id', 'tr1_' + newRowNum);
+
+			$(this).find('[id]').each(function() {
+				var id = $(this).attr('id');
+				if (id) {
+					var newId = id.replace(/\d+$/, newRowNum);
+					$(this).attr('id', newId);
+				}
+			});
+
+			$(this).find('[name]').each(function() {
+				var name = $(this).attr('name');
+				if (name) {
+					var newName = name.replace(/\[\d+\]$/, '[' + newRowNum + ']');
+					$(this).attr('name', newName);
+				}
 			});
 		});
 
-		// Cek apakah ada kasbon yang perlu ditampilkan
-		var totalKasbon = parseFloat($("#total_kasbon").val()) || 0;
-		var grandTotal = parseFloat($("#grand_total").val()) || 0;
+		var rowKasbon = $(".kasbonrow").length;
 
-		// Jika ada kasbon, tampilkan baris yang tersembunyi
-		if (totalKasbon > 0 || grandTotal !== 0) {
-			$("#total_kasbon_row").show();
-			$("#selisih_row").show();
+		if (rowKasbon < 1) {
+			$("#total_kasbon_row").hide()
+			$("#selisih_row").hide()
+			$("#bank_id").val("")
+			$("#accnumber").val("")
+			$("#accname").val("")
+			$("#total_kasbon").prop("disabled", true);
+			$("#grand_total").prop("disabled", true);
 		}
 
-		// Save Expense
-		$('#frm_data').on('submit', function(e) {
-			e.preventDefault();
-			var errors = "";
+		cektotal();
+	}
 
-			// Ambil nilai dari input yang akan divalidasi
-			var grandTotal = parseFloat($("#grand_total").val()) || 0;
-			var totalExpense = parseFloat($("#total_expense").val()) || 0;
-			var totalKasbon = parseFloat($("#total_kasbon").val()) || 0;
-
-			// Validasi form input yang sudah ada
-			if ($("#informasi").val() == "") errors = "Keterangan tidak boleh kosong";
-			if ($("#coa").val() == "0") errors = "Jenis Expense tidak boleh kosong";
-			if ($("#tgl_doc").val() == "") errors = "Tanggal Transaksi tidak boleh kosong";
-
-			// Validasi selisih
-			// if (grandTotal > 0) {
-			// 	errors = "Selisih harus 0!";
-			// } else if (grandTotal < 0 && totalExpense <= totalKasbon) {
-			// 	errors = "Selisih minus hanya diperbolehkan jika Total Expense lebih besar dari Total Kasbon!";
-			// }
-
-			// Jika ada error, tampilkan SweetAlert dan hentikan submit
-			if (errors !== "") {
-				swal(errors);
-				return false;
-			}
-
-			// Konfirmasi sebelum menyimpan data
-			swal({
+	function data_approve() {
+		swal({
 				title: "Anda Yakin?",
-				text: "Data Akan Disimpan!",
+				text: "Data Akan Disetujui!",
 				type: "info",
 				showCancelButton: true,
-				confirmButtonText: "Ya, simpan!",
+				confirmButtonText: "Ya, setuju!",
 				cancelButtonText: "Tidak!",
 				closeOnConfirm: false,
 				closeOnCancel: true
-			}, function(isConfirm) {
+			},
+			function(isConfirm) {
 				if (isConfirm) {
-					var formdata = new FormData($('#frm_data')[0]);
+					id = $("#id").val();
 					$.ajax({
-						url: url_save,
+						url: url_approve + id,
 						dataType: "json",
 						type: 'POST',
-						data: formdata,
-						processData: false,
-						contentType: false,
 						success: function(msg) {
 							if (msg['save'] == '1') {
 								swal({
 									title: "Sukses!",
-									text: "Data Berhasil Disimpan",
+									text: "Data Berhasil Di Setujui",
 									type: "success",
 									timer: 1500,
 									showConfirmButton: false
 								});
-								window.location.reload();
+								window.location = siteurl + 'expense/list_expense_approval';
 							} else {
 								swal({
 									title: "Gagal!",
-									text: "Data Gagal Disimpan",
+									text: "Data Gagal Di Setujui",
 									type: "error",
 									timer: 1500,
 									showConfirmButton: false
 								});
-							}
+							};
 							console.log(msg);
 						},
 						error: function(msg) {
 							swal({
 								title: "Gagal!",
-								text: "Ajax Data Gagal Diproses",
+								text: "Ajax Data Gagal Di Proses",
 								type: "error",
 								timer: 1500,
 								showConfirmButton: false
@@ -522,396 +838,82 @@ if (!isset($data->departement)) {
 					});
 				}
 			});
-		});
+	}
 
-
-		function cektotal(id) {
-			var sqty = $("#qty_" + id).val();
-			var pref = $("#harga_" + id).val();
-			var subtotal = (parseFloat(sqty) * parseFloat(pref));
-			$("#expense_" + id).val(subtotal);
-			var sum = 0;
-			$('.subtotal').each(function() {
-				sum += Number($(this).val());
-			});
-			$("#total_expense").val(sum);
-			var sumkasbon = 0;
-			$('.subkasbon').each(function() {
-				sumkasbon += Number($(this).val());
-			});
-			$("#total_kasbon").val(sumkasbon);
-			$("#grand_total").val(Number(sumkasbon) - Number(sum));
-			var grandTotal = $("#grand_total").val(grandTotal);
-
-			var totalExpense = $("#total_expense").val()
-			if (totalExpense > 0) {
-				if (grandTotal > 0) {
-					$("#initial_grand_total").val(grandTotal);
-
-					$("#pengembalian").show();
-					$("#kontrol_row").show();
-					$("input[name='pengembalian']").prop("required", true).prop("disabled", false);
-					$("input[name='kontrol']").prop("required", true).prop("disabled", false);
-
-					$("input[name='pengembalian']").off("change").on("change", function() {
-						if ($(this).val() == "2") {
-							$("input[name='bukti_pengembalian']").prop("required", true).prop("disabled", false);
-						} else {
-							$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
-						}
-					});
-				} else {
-					$("#pengembalian").hide();
-					$("#kontrol_row").hide();
-					$("input[name='pengembalian']").prop("required", false).prop("disabled", true);
-					$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
-					$("input[name='kontrol']").prop("required", false).prop("disabled", true);
+	function data_reject() {
+		swal({
+				title: "Perhatian",
+				text: "Berikan alasan penolakan",
+				type: "input",
+				showCancelButton: true,
+				closeOnConfirm: false,
+				closeOnCancel: true
+			},
+			function(inputValue) {
+				if (inputValue === false) return false;
+				if (inputValue === "") {
+					swal.showInputError("Tuliskan alasan anda");
+					return false
 				}
-			} else {
-				$("#pengembalian").hide();
-				$("#kontrol_row").hide();
-				$("input[name='pengembalian']").prop("required", false).prop("disabled", true);
-				$("input[name='bukti_pengembalian']").prop("required", false).prop("disabled", true).val('');
-				$("input[name='kontrol']").prop("required", false).prop("disabled", true);
-			}
-		}
 
-		function updateGrandTotal() {
-			var initialGrandTotal = parseFloat($("#initial_grand_total").val()) || 0;
-			var kontrolVal = parseFloat($("#kontrol").val()) || 0;
-			var newGrandTotal = initialGrandTotal - kontrolVal;
-			$("#grand_total").val(newGrandTotal);
-		}
-
-		function add_kasbon() {
-			var nama = $("#nama").val();
-			var departement = $("#departement").val();
-
-			$.ajax({
-				url: siteurl + 'expense/get_kasbon/' + nama + '/' + departement + '/<?= (isset($data->no_doc) ? $data->no_doc : ""); ?>',
-				type: "POST",
-				dataType: "json",
-				success: function(data) {
-					var tbody = '';
-					for (var i = 0; i < data.length; i++) {
-						tbody += '<tr>';
-						tbody += '<td>' + (i + 1) + '</td>';
-						tbody += '<td>' + data[i].no_doc + '</td>';
-						tbody += '<td>' + data[i].tgl_doc + '</td>';
-						tbody += '<td>' + data[i].keperluan + '</td>';
-						tbody += '<td>' + data[i].keterangan + '</td>';
-						tbody += '<td>' + data[i].jumlah_kasbon + '</td>';
-						tbody += '<td style="display:none">' + data[i].bank_id + '</td>';
-						tbody += '<td style="display:none">' + data[i].accnumber + '</td>';
-						tbody += '<td style="display:none">' + data[i].accname + '</td>';
-						tbody += '<td style="display:none">' + data[i].id + '</td>';
-						tbody += '<td><button class="btn btn-primary btn-sm" onclick="selectKasbon(' + i + ')">Pilih</button></td>';
-						tbody += '</tr>';
-					}
-					$('#tableKasbon tbody').html(tbody);
-					$('#modalKasbon').modal('show');
-				},
-				error: function() {
-					swal({
-						title: "Error Message !",
-						text: 'Connection Time Out. Please try again..',
+				swal({
+						title: "Anda Yakin?",
+						text: "Data Akan Ditolak!",
 						type: "warning",
-						timer: 3000,
-						showCancelButton: false,
-						showConfirmButton: false,
-						allowOutsideClick: false
-					});
-				}
-			});
-		}
-
-		function selectKasbon(index) {
-			var row = $('#tableKasbon tbody tr').eq(index);
-			var no_doc = row.find('td').eq(1).text();
-			var tgl_doc = row.find('td').eq(2).text();
-			var keperluan = row.find('td').eq(3).text();
-			var keterangan = row.find('td').eq(4).text();
-			var jumlah = row.find('td').eq(5).text();
-			var bank_id = row.find('td').eq(6).text();
-			var accnumber = row.find('td').eq(7).text();
-			var accname = row.find('td').eq(8).text();
-			var id = row.find('td').eq(9).text();
-
-			var nomor = $('.kasbonrow').length + 1;
-			var datacoa = "<?= $datacoa ?>";
-
-			var Rows = "<tr id='tr1_" + nomor + "' class='delAll kasbonrow'>";
-			Rows += "<td data-header='#'><input type='hidden' name='id_kasbon[]' id='id_kasbon_" + nomor + "' value='" + no_doc + "'>";
-			Rows += "<input type='hidden' name='detail_id[]' id='raw_id_" + nomor + "' value='" + nomor + "'>";
-			Rows += "<input type='hidden' name='id_detail[]' id='id_detail_" + nomor + "' value='" + nomor + "'>";
-			Rows += nomor + " </td>";
-			Rows += "<td data-header='COA'>";
-			Rows += "<select name='coa[]' id='coa_" + nomor + "' class='form-control select' readonly><?= $datacoa ?></select>";
-			Rows += "</td>";
-			Rows += "<td data-header='Tanggal'>";
-			Rows += "<input type='text' class='form-control tanggal input-sm' name='tanggal[]' id='tanggal_" + nomor + "' tabindex='-1' readonly value='" + tgl_doc + "' />";
-			Rows += "</td>";
-			Rows += "<td data-header='Barang / Jasa'>";
-			Rows += "<textarea class='form-control' name='deskripsi[]' id='deskripsi_" + nomor + "' readonly>" + keperluan + "</textarea>";
-			Rows += "<input type='hidden' class='form-control input-sm' name='id_expense_detail[]' id='id_expense_detail_" + nomor + "' value='' />";
-			Rows += "</td>";
-			Rows += "<td data-header='Spesifikasi'>";
-			Rows += "<textarea class='form-control' name='keterangan[]' id='keterangan_" + nomor + "' readonly>" + keterangan + "</textarea>";
-			Rows += "</td>";
-			Rows += "<td data-header='Qty'>";
-			Rows += "<input type='text' class='form-control divide input-sm' name='qty[]' value='1' id='qty_" + nomor + "' tabindex='-1' readonly />";
-			Rows += "</td>";
-			Rows += "<td data-header='Harga Satuan'>";
-			Rows += "<input type='text' class='form-control divide input-sm' name='harga[]' value='" + jumlah + "' id='harga_" + nomor + "' tabindex='-1' readonly />";
-			Rows += "</td>";
-			Rows += "<td data-header='Expense'>";
-			Rows += "<input type='hidden' class='form-control divide input-sm subtotal' name='expense[]' id='expense_" + nomor + "' tabindex='-1' readonly />";
-			Rows += "<input type='text' class='form-control divide input-sm subkasbon' name='kasbon[]' value='" + jumlah + "' id='kasbon_" + nomor + "' readonly />";
-			Rows += "</td>";
-			Rows += "<td align='center'>";
-			Rows += "<button type='button' class='btn btn-danger btn-xs' data-toggle='tooltip' onClick='delDetail(" + nomor + ")' title='Hapus data'><i class='fa fa-close'></i> Hapus</button>";
-			Rows += "</td>";
-			Rows += "</tr>";
-
-			//isi data rekening
-			$('#bank_id').val(bank_id);
-			$('#accnumber').val(accnumber);
-			$('#accname').val(accname);
-			$('#no_doc_kasbon').val(no_doc);
-			$('#idKasbon').val(id);
-
-			//showhide & disabled total kasbon dan selisih
-			if (id != null) {
-				$("#total_kasbon_row").show()
-				$("#selisih_row").show()
-				$("#total_kasbon").prop("disabled", false);
-				$("#grand_total").prop("disabled", false);
-			}
-
-			$('#detail_body').append(Rows);
-			$('#modalKasbon').modal('hide');
-			$(".divide").divide();
-			cektotal(); // Perbarui total setelah menambahkan kasbon
-		}
-
-		function add_detail() {
-			var nomor = $("#detail_body tr").length + 1; // Hitung jumlah baris
-			var datacombocoa = "<?= $datacombocoa ?>";
-			var datacoa = "<?= $datacoa ?>";
-			var Rows = "<tr id='tr1_" + nomor + "' class='delAll'>";
-			Rows += "<td data-header='#'><input type='hidden' name='id_kasbon[]' id='id_kasbon_" + nomor + "' value=''>";
-			Rows += "<input type='hidden' name='detail_id[]' id='raw_id_" + nomor + "' value='" + nomor + "' class='dtlloop'>";
-			Rows += "<input type='hidden' name='id_detail[]' id='id_detail_" + nomor + "' value='" + nomor + "' class='dtlloop'>";
-			Rows += nomor + "</td>";
-			Rows += "<td data-header='Jenis'>";
-			Rows += "<select name='coa[]' id='coa_" + nomor + "' required='required' class='form-control select2'><?= $datacoa ?></select>";
-			Rows += "</td>";
-			Rows += "<td data-header='Tanggal'>";
-			Rows += "<input type='text' class='form-control tanggal input-sm' placeholder='Tanggal' name='tanggal[]' id='tanggal_" + nomor + "' />";
-			Rows += "</td>";
-			Rows += "<td data-header='Barang / Jasa'>";
-			Rows += "<textarea class='form-control' placeholder='Barang/Jasa' name='deskripsi[]' id='deskripsi_" + nomor + "'></textarea>";
-			Rows += "<input type='hidden' class='form-control input-sm' name='id_expense_detail[]' id='id_expense_detail_" + nomor + "' value='' />";
-			Rows += "</td>";
-			Rows += "<td data-header='Spesifikasi'>";
-			Rows += "<textarea class='form-control' placeholder='Spesifikasi' name='keterangan[]' id='keterangan_" + nomor + "'></textarea>";
-			Rows += "</td>";
-			Rows += "<td data-header='Qty'>";
-			Rows += "<input type='text' class='form-control divide input-sm' name='qty[]' id='qty_" + nomor + "' onblur='cektotal(" + nomor + ")'/>";
-			Rows += "</td>";
-			Rows += "<td data-header='Harga Satuan'>";
-			Rows += "<input type='text' class='form-control divide input-sm' name='harga[]' id='harga_" + nomor + "' onblur='cektotal(" + nomor + ")' />";
-			Rows += "</td>";
-			Rows += "<td data-header='Expense'>";
-			Rows += "<input type='text' class='form-control divide input-sm subtotal' name='expense[]' id='expense_" + nomor + "' tabindex='-1' readonly />";
-			Rows += "<input type='hidden' class='form-control divide input-sm subkasbon' name='kasbon[]' id='kasbon_" + nomor + "' readonly />";
-			Rows += "</td>";
-			Rows += "<th align='center' th scope='row'>";
-			Rows += "<button type='button' class='btn btn-danger btn-xs' data-toggle='tooltip' onClick='delDetail(" + nomor + ")' title='Hapus data'><i class='fa fa-close'></i> Hapus</button>";
-			Rows += "</th>";
-			Rows += "</tr>";
-			$('#detail_body').append(Rows);
-			$("#tanggal_" + nomor).focus();
-			$(".tanggal").datepicker({
-				todayHighlight: true,
-				format: "yyyy-mm-dd",
-				showInputs: true,
-				autoclendif: true,
-			});
-			$('.select2').select2();
-			$(".divide").divide();
-			cektotal();
-		}
-
-		function delDetail(row) {
-			var idKasbon = $('#idKasbon').val()
-
-			$('#tr1_' + row).remove();
-
-			$('#detail_body tr').each(function(index) {
-				var newRowNum = index + 1;
-				$(this).attr('id', 'tr1_' + newRowNum);
-
-				$(this).find('[id]').each(function() {
-					var id = $(this).attr('id');
-					if (id) {
-						var newId = id.replace(/\d+$/, newRowNum);
-						$(this).attr('id', newId);
-					}
-				});
-
-				$(this).find('[name]').each(function() {
-					var name = $(this).attr('name');
-					if (name) {
-						var newName = name.replace(/\[\d+\]$/, '[' + newRowNum + ']');
-						$(this).attr('name', newName);
-					}
-				});
-			});
-
-			var rowKasbon = $(".kasbonrow").length;
-
-			if (rowKasbon < 1) {
-				$("#total_kasbon_row").hide()
-				$("#selisih_row").hide()
-				$("#bank_id").val("")
-				$("#accnumber").val("")
-				$("#accname").val("")
-				$("#total_kasbon").prop("disabled", true);
-				$("#grand_total").prop("disabled", true);
-			}
-
-			cektotal();
-		}
-
-		function data_approve() {
-			swal({
-					title: "Anda Yakin?",
-					text: "Data Akan Disetujui!",
-					type: "info",
-					showCancelButton: true,
-					confirmButtonText: "Ya, setuju!",
-					cancelButtonText: "Tidak!",
-					closeOnConfirm: false,
-					closeOnCancel: true
-				},
-				function(isConfirm) {
-					if (isConfirm) {
-						id = $("#id").val();
-						$.ajax({
-							url: url_approve + id,
-							dataType: "json",
-							type: 'POST',
-							success: function(msg) {
-								if (msg['save'] == '1') {
-									swal({
-										title: "Sukses!",
-										text: "Data Berhasil Di Setujui",
-										type: "success",
-										timer: 1500,
-										showConfirmButton: false
-									});
-									window.location = siteurl + 'expense/list_expense_approval';
-								} else {
-									swal({
-										title: "Gagal!",
-										text: "Data Gagal Di Setujui",
-										type: "error",
-										timer: 1500,
-										showConfirmButton: false
-									});
-								};
-								console.log(msg);
-							},
-							error: function(msg) {
-								swal({
-									title: "Gagal!",
-									text: "Ajax Data Gagal Di Proses",
-									type: "error",
-									timer: 1500,
-									showConfirmButton: false
-								});
-								console.log(msg);
-							}
-						});
-					}
-				});
-		}
-
-		function data_reject() {
-			swal({
-					title: "Perhatian",
-					text: "Berikan alasan penolakan",
-					type: "input",
-					showCancelButton: true,
-					closeOnConfirm: false,
-					closeOnCancel: true
-				},
-				function(inputValue) {
-					if (inputValue === false) return false;
-					if (inputValue === "") {
-						swal.showInputError("Tuliskan alasan anda");
-						return false
-					}
-
-					swal({
-							title: "Anda Yakin?",
-							text: "Data Akan Ditolak!",
-							type: "warning",
-							showCancelButton: true,
-							confirmButtonText: "Ya, tolak!",
-							cancelButtonText: "Tidak!",
-							closeOnConfirm: false,
-							closeOnCancel: true
-						},
-						function(isConfirm) {
-							if (isConfirm) {
-								id = $("#id").val();
-								$.ajax({
-									url: siteurl + 'expense/reject/',
-									data: {
-										'id': id,
-										'reason': inputValue,
-										'table': 'tr_expense'
-									},
-									dataType: "json",
-									type: 'POST',
-									success: function(msg) {
-										if (msg['save'] == '1') {
-											swal({
-												title: "Sukses!",
-												text: "Data Berhasil Di Tolak",
-												type: "success",
-												timer: 1500,
-												showConfirmButton: false
-											});
-											window.location = siteurl + 'expense/list_expense_approval';
-										} else {
-											swal({
-												title: "Gagal!",
-												text: "Data Gagal Di Tolak",
-												type: "error",
-												timer: 1500,
-												showConfirmButton: false
-											});
-										};
-										console.log(msg);
-									},
-									error: function(msg) {
+						showCancelButton: true,
+						confirmButtonText: "Ya, tolak!",
+						cancelButtonText: "Tidak!",
+						closeOnConfirm: false,
+						closeOnCancel: true
+					},
+					function(isConfirm) {
+						if (isConfirm) {
+							id = $("#id").val();
+							$.ajax({
+								url: siteurl + 'expense/reject/',
+								data: {
+									'id': id,
+									'reason': inputValue,
+									'table': 'tr_expense'
+								},
+								dataType: "json",
+								type: 'POST',
+								success: function(msg) {
+									if (msg['save'] == '1') {
+										swal({
+											title: "Sukses!",
+											text: "Data Berhasil Di Tolak",
+											type: "success",
+											timer: 1500,
+											showConfirmButton: false
+										});
+										window.location = siteurl + 'expense/list_expense_approval';
+									} else {
 										swal({
 											title: "Gagal!",
-											text: "Ajax Data Gagal Di Proses",
+											text: "Data Gagal Di Tolak",
 											type: "error",
 											timer: 1500,
 											showConfirmButton: false
 										});
-										console.log(msg);
-									}
-								});
-							}
-						});
+									};
+									console.log(msg);
+								},
+								error: function(msg) {
+									swal({
+										title: "Gagal!",
+										text: "Ajax Data Gagal Di Proses",
+										type: "error",
+										timer: 1500,
+										showConfirmButton: false
+									});
+									console.log(msg);
+								}
+							});
+						}
+					});
 
-				});
-		}
-	</script>
+			});
+	}
+</script>
 </div>

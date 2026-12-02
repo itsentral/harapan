@@ -1800,9 +1800,21 @@ class Pembayaran_material extends Admin_Controller
 
 			// 5) update pajak per baris (dt)
 			if (!empty($post['dt']) && is_array($post['dt'])) {
+				// baris kasbon: PPh/PPn dipaksa kosong di server (tidak bergantung pada form)
+				$id_kasbon_lines = [];
+				foreach ($rows as $r) {
+					if ($r->tipe == 'kasbon') $id_kasbon_lines[] = $r->id;
+				}
+
 				foreach ($post['dt'] as $detail) {
 					$id_line = $detail['id_payment'] ?? null;
 					if (!$id_line) continue;
+
+					if (in_array($id_line, $id_kasbon_lines)) {
+						$detail['tipe_pph'] = null;
+						$detail['nilai_pph'] = 0;
+						$detail['nilai_ppn'] = 0;
+					}
 
 					$tipe_pph = $detail['tipe_pph'] ?? null;
 

@@ -235,6 +235,23 @@ class Pembayaran_material_model extends BF_Model
 
 					$requestor = (!empty($get_transport_req)) ? $get_transport_req->nama : '';
 				}
+				if ($item->tipe == 'cash') {
+					// Cash: requestor = pembuat PR asal (sama dengan list Request Payment)
+					$this->load->model('Request_payment/Request_payment_model');
+					$get_cash_info = $this->Request_payment_model->get_cash_info($item->no_doc);
+
+					$requestor = (!empty($get_cash_info->request_by)) ? $get_cash_info->request_by : '';
+				}
+				if ($item->tipe == 'direct_payment') {
+					$get_direct_payment = $this->db->select('b.nm_lengkap')
+						->from('tr_direct_payment a')
+						->join('users b', 'b.id_user = a.created_by', 'left')
+						->where('a.no_doc', $item->no_doc)
+						->get()
+						->row();
+
+					$requestor = (!empty($get_direct_payment->nm_lengkap)) ? $get_direct_payment->nm_lengkap : '';
+				}
 
 				$hasil[] = [
 					'no' => $no,
@@ -450,8 +467,28 @@ class Pembayaran_material_model extends BF_Model
 					}
 				}
 
+				// CASE 0: Expense Report kasbon (lebih expense). Biaya sudah dijurnal saat approve
+				// (Cr Hutang Expense), jadi pembayaran hanya melunasi Hutang Expense.
+				$this->load->library('expense_jurnal');
+				if ($this->expense_jurnal->is_report_expense($get_expense)) {
+
+					$amount_hutang = (float) $item_payment->jumlah;
+					if ($amount_hutang > 0) {
+						$addRow(
+							Expense_jurnal::COA_HUTANG_EXPENSE,
+							Expense_jurnal::NM_HUTANG_EXPENSE,
+							'Pelunasan Hutang Expense ' . $item_payment->no_doc . ' - ' . $informasi,
+							$amount_hutang,
+							0
+						);
+
+						$ttl_debit       += $amount_hutang;
+						$total_bank_main += $amount_hutang;
+						$ket_bank[]       = 'Expense ' . $item_payment->no_doc;
+					}
+				}
 				// CASE 1: pettycash -> tetap detail debit sesuai COA
-				if (!empty($get_expense->pettycash)) {
+				else if (!empty($get_expense->pettycash)) {
 
 					$sum_expense = 0;
 					foreach ($detail as $row) {
@@ -526,6 +563,112 @@ class Pembayaran_material_model extends BF_Model
 						$total_bank_main += $sum_expense;
 						$ket_bank[]       = 'Expense ' . $item_payment->no_doc;
 					}
+				}
+
+			endif;
+
+			// =========================
+			// CASH (PR Cash / tr_pr_non_po)
+			// Debit memakai COA yang diinput di PR:
+			// - pr departemen : rutin_non_planning_detail.coa per item (PR lama: rutin_non_planning_header.coa)
+			// - pr asset      : tran_pr_detail.id_coa
+			// - lainnya / kosong : 1103-01-04 (Uang Muka Pembelian), sama dengan sendigs_finance
+			// =========================
+			if ($item_payment->tipe == 'cash') :
+
+				$get_cash = $this->db->get_where('tr_pr_non_po', ['no_non_po' => $item_payment->no_doc])->row();
+
+				// Bagian debit: [no_coa => nilai]. PR Departemen bisa punya COA berbeda per item,
+				// nilainya dibagi proporsional terhadap jumlah dokumen yang dibayar.
+				$amount      = (float) $item_payment->jumlah;
+				$default_coa = '1103-01-04';
+				$ket_cash    = (!empty($item_payment->keperluan)) ? $item_payment->keperluan : 'Cash : ' . $item_payment->no_doc;
+
+				// Baris debit: satu baris per item PR (item dengan COA sama tidak digabung)
+				// [ ['coa' => ..., 'ket' => ..., 'nilai' => ...], ... ]
+				$debit_rows = [];
+
+				if (!empty($get_cash) && $get_cash->jenis_pr == 'pr departemen') {
+					$get_pr_header = $this->db->select('no_pengajuan, coa')->get_where('rutin_non_planning_header', ['no_pr' => $get_cash->no_pr])->row();
+
+					$sum_all = 0;
+					if (!empty($get_pr_header)) {
+						$get_items = $this->db->select('nm_barang, coa, qty, harga')->order_by('id', 'asc')->get_where('rutin_non_planning_detail', ['no_pengajuan' => $get_pr_header->no_pengajuan])->result();
+						foreach ($get_items as $item_pr) {
+							// PR lama: COA item kosong -> pakai COA header PR
+							$coa_item   = (!empty($item_pr->coa)) ? $item_pr->coa : ((!empty($get_pr_header->coa)) ? $get_pr_header->coa : $default_coa);
+							$nilai_item = ((float) $item_pr->qty * (float) $item_pr->harga);
+
+							$debit_rows[] = [
+								'coa'   => $coa_item,
+								'ket'   => trim(strtoupper((string) $item_pr->nm_barang)) . ' - ' . $get_cash->no_pr,
+								'nilai' => $nilai_item
+							];
+							$sum_all += $nilai_item;
+						}
+					}
+
+					if ($sum_all > 0) {
+						// Skala ke jumlah dokumen yang dibayar; sisa pembulatan di baris terakhir
+						$allocated  = 0;
+						$last_index = count($debit_rows) - 1;
+						foreach ($debit_rows as $i => $row_debit) {
+							if ($i === $last_index) {
+								$debit_rows[$i]['nilai'] = round($amount - $allocated, 2);
+							} else {
+								$debit_rows[$i]['nilai'] = round($amount * $row_debit['nilai'] / $sum_all, 2);
+								$allocated += $debit_rows[$i]['nilai'];
+							}
+						}
+					} else {
+						$debit_rows = [];
+					}
+				} elseif (!empty($get_cash) && $get_cash->jenis_pr == 'pr asset') {
+					$get_pr_cash = $this->db->select('id_coa')->get_where('tran_pr_detail', ['no_pr' => $get_cash->no_pr])->row();
+					$debit_rows[] = [
+						'coa'   => (!empty($get_pr_cash->id_coa)) ? $get_pr_cash->id_coa : $default_coa,
+						'ket'   => $ket_cash,
+						'nilai' => $amount
+					];
+				}
+
+				if (empty($debit_rows)) {
+					$debit_rows[] = [
+						'coa'   => $default_coa,
+						'ket'   => $ket_cash,
+						'nilai' => $amount
+					];
+				}
+
+				// Nama COA (sekali query untuk semua baris)
+				$list_coa_cash = array_values(array_unique(array_column($debit_rows, 'coa')));
+				$map_nm_coa    = [];
+				$this->accounting->select('a.no_perkiraan, a.nama');
+				$this->accounting->from('coa_master a');
+				$this->accounting->where_in('a.no_perkiraan', $list_coa_cash);
+				foreach ($this->accounting->get()->result() as $row_coa) {
+					$map_nm_coa[$row_coa->no_perkiraan] = $row_coa->nama;
+				}
+
+				foreach ($debit_rows as $row_debit) {
+					if ($row_debit['nilai'] <= 0) {
+						continue;
+					}
+
+					$addRow(
+						$row_debit['coa'],
+						(isset($map_nm_coa[$row_debit['coa']])) ? $map_nm_coa[$row_debit['coa']] : $row_debit['coa'],
+						$row_debit['ket'],
+						$row_debit['nilai'],
+						0
+					);
+
+					$ttl_debit       += $row_debit['nilai'];
+					$total_bank_main += $row_debit['nilai'];
+				}
+
+				if ($amount > 0) {
+					$ket_bank[] = 'Cash ' . $item_payment->no_doc;
 				}
 
 			endif;

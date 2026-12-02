@@ -886,7 +886,13 @@ class Purchase_order_payment extends Admin_Controller
 			->result();
 
 		$nomor_jurnal = $jenis_jurnal . $no_po . rand(100, 999);
-		$payment_date = $post['invoice_date']; //date("Y-m-d");
+		// Tanggal jurnal: untuk incoming mengikuti Tanggal Faktur Pajak (fallback ke invoice_date).
+		// Tanggal invoice dan kartu hutang tetap memakai invoice_date.
+		$tgl_jurnal = $post['invoice_date'];
+		if ($post['tipe_req'] != 'dp' && !empty($post['tanggal_faktur_pajak'])) {
+			$tgl_jurnal = $post['tanggal_faktur_pajak'];
+		}
+		$payment_date = $tgl_jurnal; //date("Y-m-d");
 		$det_Jurnaltes1 = array();
 		if ($post['tipe_req'] == 'dp') {
 			if ($total_pembelian > 0) {
@@ -1052,18 +1058,20 @@ class Purchase_order_payment extends Admin_Controller
 
 		//auto jurnal
 
+		// $tanggal (invoice_date) dipakai kartu hutang; $tanggal_jv dipakai jurnal GL
 		$tanggal = $post['invoice_date'];
-		$Bln	= substr($tanggal, 5, 2);
-		$Thn	= substr($tanggal, 0, 4);
+		$tanggal_jv = $tgl_jurnal;
+		$Bln	= substr($tanggal_jv, 5, 2);
+		$Thn	= substr($tanggal_jv, 0, 4);
 		$total	= 0;
 		$sum_debet  = 0.0;
 		$sum_kredit = 0.0;
-		$Nomor_JV = $this->Jurnal_model->get_Nomor_Jurnal_Sales('101', $tanggal);
+		$Nomor_JV = $this->Jurnal_model->get_Nomor_Jurnal_Sales('101', $tanggal_jv);
 		foreach ($det_Jurnaltes1 as $vals) {
 			$datadetail = array(
 				'tipe'			=> 'JV',
 				'nomor'			=> $Nomor_JV,
-				'tanggal'		=> $tanggal,
+				'tanggal'		=> $tanggal_jv,
 				'no_perkiraan'	=> $vals['no_perkiraan'],
 				'keterangan'	=> $vals['keterangan'],
 				'no_reff'		=> $vals['no_reff'],
@@ -1107,7 +1115,7 @@ class Purchase_order_payment extends Admin_Controller
 			$insert_pembulatan = $this->db->insert(DBACC . '.jurnal', array(
 				'tipe'         => 'JV',
 				'nomor'        => $Nomor_JV,
-				'tanggal'      => $tanggal,
+				'tanggal'      => $tanggal_jv,
 				'no_perkiraan' => '7201-01-06', // Biaya Pembulatan
 				'keterangan'   => 'Biaya Pembulatan Receive Invoice ' . $no_invoice,
 				'no_reff'      => $post['nomor_invoice'],
@@ -1124,7 +1132,7 @@ class Purchase_order_payment extends Admin_Controller
 		$keterangan		= 'Receive Invoice ' . $no_invoice;
 		$dataJVhead = array(
 			'nomor' 	    	=> $Nomor_JV,
-			'tgl'	         	=> $tanggal,
+			'tgl'	         	=> $tanggal_jv,
 			'jml'	            => $total,
 			'bulan'	            => $Bln,
 			'tahun'	            => $Thn,

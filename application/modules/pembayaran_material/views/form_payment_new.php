@@ -242,7 +242,15 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 					' . number_format($item->jumlah, 2) . '
 					</td>';
 						echo '<td>';
-						echo '<select name="dt[' . $no . '][tipe_pph]" class="form-control form-control-sm chosen tipe_pph_' . $item->id . '">';
+						// Jalur kasbon: PPh dan PPn tidak boleh diisi/dipilih
+						$is_kasbon = (isset($item->tipe) && $item->tipe == 'kasbon');
+						$lock_tax = $is_kasbon ? 'disabled' : '';
+						$lock_tax_input = $is_kasbon ? 'readonly' : '';
+						if ($is_kasbon) {
+							$nilai_ppn = 0;
+						}
+
+						echo '<select name="dt[' . $no . '][tipe_pph]" class="form-control form-control-sm chosen tipe_pph_' . $item->id . '" ' . $lock_tax . '>';
 						echo '<option disabled selected>Pilih PPh</option>';
 						echo '<option value="3">PPh 21</option>';
 						echo '<option value="1">PPh 23</option>';
@@ -252,10 +260,10 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 						echo '<td>';
 						echo '<input type="hidden" class="nilai_utuh_' . $item->id . '" value="' . $nilai_utuh . '">';
 						echo '<input type="hidden" class="persen_progress_' . $item->id . '" value="' . $persen_progress . '">';
-						echo '<input type="text" class="form-control form-control-sm text-right auto_num nilai_pph nilai_pph_' . $item->id . ' change_nilai_pph" name="dt[' . $no . '][nilai_pph]" data-id="' . $item->id . '">';
+						echo '<input type="text" class="form-control form-control-sm text-right auto_num nilai_pph nilai_pph_' . $item->id . ' change_nilai_pph" name="dt[' . $no . '][nilai_pph]" data-id="' . $item->id . '" ' . $lock_tax_input . '>';
 						echo '</td>';
 						echo '<td class="text-right">';
-						echo '<input type="text" name="dt[' . $no . '][nilai_ppn]" class="form-control form-control-sm text-right auto_num change_nilai_ppn nilai_ppn nilai_ppn_' . $item->id . '" data-id="' . $item->id . '" value="' . $nilai_ppn . '">';
+						echo '<input type="text" name="dt[' . $no . '][nilai_ppn]" class="form-control form-control-sm text-right auto_num change_nilai_ppn nilai_ppn nilai_ppn_' . $item->id . '" data-id="' . $item->id . '" value="' . $nilai_ppn . '" ' . $lock_tax_input . '>';
 						echo '</td>';
 						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_ppn, 2) . '</td>';
 						echo '</tr>';

@@ -52,6 +52,14 @@ if ($type == 'expense') {
 	$bank_id = $header->bank;
 	$accnumber = $header->bank_number;
 	$accname = $header->bank_account;
+} elseif ($type == 'cash') {
+	$keterangan = (!empty($data_req_payment['keperluan'])) ? $data_req_payment['keperluan'] : 'PR Cash - ' . $header->no_pr;
+	$no_doc = $header->no_non_po;
+	$tgl_doc = date('Y-m-d', strtotime($header->created_date));
+
+	$bank_id = '';
+	$accnumber = '';
+	$accname = '';
 }
 
 ?>
@@ -130,7 +138,7 @@ if ($type == 'expense') {
 						<th class="exclass">Bon Bukti</th>
 						<th class="exclass">
 							<div class="checkbox">
-								<label><input class="master_check" type="checkbox" checked>Semua</label>
+								<?php if ($type != 'cash') : ?><label><input class="master_check" type="checkbox" checked>Semua</label><?php endif; ?>
 							</div>
 						</th>
 					</tr>
@@ -519,15 +527,60 @@ if ($type == 'expense') {
 									</td>
 								</tr>
 
-					<?php
+							<?php
 								$gTotal += $dtl->grand_total;
 							}
+							if ($type == 'cash') {
+							?>
+								<tr>
+									<td><?= $n; ?></td>
+									<td><?= $dtl->coa . ' - ' . $nm_coa; ?></td>
+									<td><?= $dtl->deskripsi; ?></td>
+									<td><?= $dtl->tgl_doc; ?></td>
+									<td><?= number_format($dtl->nilai, 2) ?></td>
+									<td><?= $data_req_payment['currency']; ?></td>
+									<td class="text-right"><?= number_format($dtl->nilai, 2) ?></td>
+
+									<td class="text-center">
+										<?php if (!empty($data_req_payment['link_doc']) && file_exists('./uploads/expense/' . $data_req_payment['link_doc'])) : ?>
+											<a href="<?= base_url('uploads/expense/') . $data_req_payment['link_doc']; ?>" target="_blank"><i class="fa fa-download"></i></a>
+										<?php endif; ?>
+									</td>
+									<td>
+										<?php if ($dtl->sts == '2') : ?>
+											<input type="checkbox" checked value="<?= $dtl->id; ?>" onclick="return false;" name="item[<?= $n; ?>][id]" class="check_item" id="check_<?= $dtl->id; ?>">
+										<?php elseif ($dtl->sts == '3') : ?>
+											<label for="" class="label bg-maroon">Process</label>
+										<?php else : ?>
+											<label for="" class="label bg-gray"><span class="text-muted">Undefined</span></label>
+										<?php endif; ?>
+									</td>
+								</tr>
+					<?php
+								$gTotal += $dtl->nilai;
+							}
 						endforeach;
-					}  ?>
+					}
+
+					// Expense dari kasbon: tampilkan pengurang kasbon supaya realisasi - kasbon = nilai yang dibayar (tampilan saja)
+					if ($type == 'expense' && !empty($header->id_kasbon)) {
+						$row_kasbon = $this->db->select('IFNULL(SUM(kasbon), 0) AS total_kasbon, IFNULL(SUM(expense), 0) AS total_expense')->get_where('tr_expense_detail', ['no_doc' => $header->no_doc])->row();
+						echo '<tr style="background:#f4f6f9;">';
+						echo '<td colspan="6" class="text-right"><b>Total Realisasi</b></td>';
+						echo '<td class="text-right"><b>' . number_format($row_kasbon->total_expense) . '</b></td>';
+						echo '<td colspan="2"></td>';
+						echo '</tr>';
+						echo '<tr style="background:#f4f6f9;">';
+						echo '<td colspan="6" class="text-right"><b>Dikurangi Kasbon ' . htmlspecialchars($header->id_kasbon) . '</b></td>';
+						echo '<td class="text-right"><b>(' . number_format($row_kasbon->total_kasbon) . ')</b></td>';
+						echo '<td colspan="2"></td>';
+						echo '</tr>';
+					}
+					?>
 				</tbody>
 				<tfoot>
 					<tr class="bg-blue">
-						<th colspan="6" class="text-right">Total</th>
+						<th colspan="6" class="text-right"><?= ($type == 'expense' && !empty($header->id_kasbon)) ? 'Total Dibayar (Lebih Expense)' : 'Total' ?></th>
 						<th class="text-right"><?= number_format($data_req_payment['jumlah'], 2); ?></th>
 						<th colspan="3" class="text-center"></th>
 					</tr>
