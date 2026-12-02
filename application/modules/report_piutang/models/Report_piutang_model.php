@@ -345,10 +345,24 @@ class Report_piutang_model extends BF_Model
                     }
                 }
 
+                // sisa_invoice_idr pada data lama kadang SUDAH memotong CN retur
+                // (mis. SI.2025.04.00097), padahal total_cn_idr tidak diisi. Jika sisa
+                // pembayaran terakhir sudah sama dengan nilai - pelunasan - CN retur,
+                // jangan kurangkan CN lagi agar tidak terhitung dua kali.
+                $cn_adj = $cn_retur;
+                if ($cn_retur > 0) {
+                    $last_pay      = end($payments);
+                    $expected_sisa = (float)$inv['nilai_invoice'] - $total_pelunasan_sd_tgl - $cn_retur;
+                    if (abs((float)$last_pay['sisa'] - $expected_sisa) < 1) {
+                        $cn_adj = 0;
+                    }
+                    reset($payments);
+                }
+
                 foreach ($payments as $idx => $pay) {
                     $running_total += $pay['nilai_bayar'];
                     // $sisa = $inv['nilai_invoice'] - $running_total;
-                    $sisa = (float)$pay['sisa'] - $cn_retur;
+                    $sisa = (float)$pay['sisa'] - $cn_adj;
 
                     $pay_ts = strtotime($pay['tgl_pembayaran']);
 
@@ -372,7 +386,7 @@ class Report_piutang_model extends BF_Model
                         'nilai_bayar'    => $pay['nilai_bayar'],
                         'total_bayar'    => $running_total,
                         'sisa_piutang'   => $sisa,
-                        'saldo_piutang'  => $saldo_piutang - $cn_retur,
+                        'saldo_piutang'  => $saldo_piutang - $cn_adj,
                         'is_first_row'   => ($idx === 0),
                         'rowspan'        => $rowspan,
                     ];
