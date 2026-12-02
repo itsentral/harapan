@@ -175,15 +175,17 @@ class Penawaran extends Admin_Controller
 
         // Blokir simpan jika tipe bayar tempo dan customer masih punya piutang lewat jatuh tempo
         if (isset($data['tipe_bayar']) && $data['tipe_bayar'] === 'tempo') {
-            $overdue = $this->db
-                ->select('id_invoice, piutang, jatuh_tempo')
-                ->from('tr_invoice_sales')
-                ->where('id_customer', $data['id_customer'])
-                ->where('piutang >', 0)
-                ->where('jatuh_tempo <', date('Y-m-d'))
-                ->order_by('jatuh_tempo', 'asc')
-                ->get()
-                ->result_array();
+            // Memakai daftar invoice yang sama dengan info piutang & /penerimaan/add
+            $today   = date('Y-m-d');
+            $overdue = array_values(array_filter(
+                $this->get_open_invoices($data['id_customer']),
+                function ($inv) use ($today) {
+                    return !empty($inv['jatuh_tempo']) && $inv['jatuh_tempo'] < $today;
+                }
+            ));
+            usort($overdue, function ($a, $b) {
+                return strcmp((string)$a['jatuh_tempo'], (string)$b['jatuh_tempo']);
+            });
 
             if (!empty($overdue)) {
                 $list = [];
@@ -635,6 +637,38 @@ class Penawaran extends Admin_Controller
         ]);
     }
 
+    /**
+     * Invoice yang masih punya sisa tagihan untuk satu customer.
+     * Query ini disamakan dengan Penerimaan::get_inv (/penerimaan/add).
+     * Jika query di sana berubah, sesuaikan juga di sini.
+     */
+    private function get_open_invoices($id_customer)
+    {
+        return $this->db
+            ->select('
+            i.id_invoice,
+            i.id_so,
+            i.grand_total,
+            i.jatuh_tempo,
+            (i.grand_total - IFNULL(bayar.total_bayar, 0) - IFNULL(cn.total_nilai_cn, 0)) as sisa_tagihan
+        ', false)
+            ->from('tr_invoice_sales i')
+            ->where('i.id_customer', $id_customer)
+            ->where('i.sts', 1)
+            ->where('(i.is_cancel IS NULL OR i.is_cancel = 2)', null, false)
+            ->join('(SELECT no_invoice, SUM(total_bayar_idr) as total_bayar
+         FROM tr_invoice_payment_detail
+         GROUP BY no_invoice) bayar', 'bayar.no_invoice = i.id_invoice', 'left')
+            ->join('(SELECT id_invoice, SUM(total_harga) as total_nilai_cn
+         FROM tr_retur
+         WHERE status = 2
+         GROUP BY id_invoice) cn', 'cn.id_invoice = i.id_invoice', 'left')
+            ->where('(i.grand_total - IFNULL(bayar.total_bayar, 0) - IFNULL(cn.total_nilai_cn, 0)) > 0', null, false)
+            ->order_by('i.created_on', 'ASC')
+            ->get()
+            ->result_array();
+    }
+
     public function get_info_kredit_limit()
     {
         $id_customer = $this->input->post('id_customer');
@@ -645,15 +679,11 @@ class Penawaran extends Admin_Controller
         }
 
         // A) Outstanding Piutang
-        $row_piutang = $this->db
-            ->select('SUM(i.piutang) AS outstanding_piutang', false)
-            ->from('tr_invoice_sales i')
-            ->where('i.id_customer', $id_customer)
-            ->where('i.piutang <>', 0)
-            ->get()
-            ->row_array();
-
-        $outstanding = (!empty($row_piutang['outstanding_piutang'])) ? (float)$row_piutang['outstanding_piutang'] : 0;
+        // Sama dengan daftar invoice di /penerimaan/add
+        $outstanding = 0;
+        foreach ($this->get_open_invoices($id_customer) as $inv) {
+            $outstanding += (float)$inv['sisa_tagihan'];
+        }
 
         // B) SO Baru (status A)
         /* $row_so = $this->db
@@ -752,25 +782,25 @@ class Penawaran extends Admin_Controller
             return;
         }
 
-        $sql = "
-        SELECT
-          i.id_invoice,
-          i.id_so,
-          i.id_penawaran,
-          i.id_billing,
-          i.grand_total,
-          i.total_bayar,
-          i.piutang,
-          DATE_FORMAT(i.jatuh_tempo, '%d/%m/%Y') AS jatuh_tempo,
-          i.id_customer
-        FROM tr_invoice_sales i
-        WHERE i.id_customer = ?
-          AND i.piutang != 0
-        ORDER BY i.jatuh_tempo ASC
-        LIMIT 3
-    ";
-
-        $rows = $this->db->query($sql, [$id_customer])->result_array();
+        // Sama dengan daftar invoice di /penerimaan/add
+        $rows = [];
+        foreach ($this->get_open_invoices($id_customer) as $inv) {
+            $rows[] = [
+                'id_invoice'  => $inv['id_invoice'],
+                'id_so'       => $inv['id_so'],
+                'grand_total' => $inv['grand_total'],
+                'piutang'     => $inv['sisa_tagihan'],
+                'jatuh_tempo' => !empty($inv['jatuh_tempo']) ? date('d/m/Y', strtotime($inv['jatuh_tempo'])) : '',
+                '_sort'       => $inv['jatuh_tempo'],
+            ];
+        }
+        usort($rows, function ($a, $b) {
+            return strcmp((string)$a['_sort'], (string)$b['_sort']);
+        });
+        foreach ($rows as &$r) {
+            unset($r['_sort']);
+        }
+        unset($r);
 
         echo json_encode([
             'status' => 1,
