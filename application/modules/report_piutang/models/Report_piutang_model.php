@@ -28,7 +28,7 @@ class Report_piutang_model extends BF_Model
         $this->db->select('COALESCE(SUM(grand_total), 0) AS total_invoice', false);
         $this->db->from('tr_invoice_sales');
         $this->db->where('DATE(created_on) <=', $tanggal);
-        $this->db->where('is_cancel', null);
+        $this->db->where('(is_cancel IS NULL OR is_cancel = 2)', null, false);
         $this->db->group_by('id_customer, nm_customer');
         $inv_q = $this->db->get();
         $invoices = $inv_q ? $inv_q->result_array() : [];
@@ -47,7 +47,7 @@ class Report_piutang_model extends BF_Model
         $this->db->join('tr_invoice_payment p', 'p.kd_pembayaran = d.kd_pembayaran', 'inner');
         $this->db->join('tr_invoice_sales i', 'i.id_invoice = d.no_invoice', 'inner');
         $this->db->where('p.tgl_pembayaran <=', $tanggal);
-        $this->db->where('i.is_cancel', null);
+        $this->db->where('(i.is_cancel IS NULL OR i.is_cancel = 2)', null, false);
         $this->db->group_by('i.id_customer');
         $pay_q = $this->db->get();
 
@@ -57,6 +57,25 @@ class Report_piutang_model extends BF_Model
                 $bayar_map[$r['id_customer']] = (float)$r['total_bayar']
                     + (float)$r['total_cn']
                     + (float)$r['total_pembulatan'];
+            }
+        }
+
+        // Tambahkan CN dari modul Retur Credit Note (per customer, invoice aktif/ber-CN)
+        $this->db->select('i.id_customer', false);
+        $this->db->select('COALESCE(SUM(r.total_harga), 0) AS total_cn_retur', false);
+        $this->db->from('tr_retur r');
+        $this->db->join('tr_invoice_sales i', 'i.id_invoice = r.id_invoice', 'inner');
+        $this->db->where('r.jenis_retur', 2);
+        $this->db->where('r.status', 2);
+        $this->db->where('r.tgl_retur <=', $tanggal);
+        $this->db->where('DATE(i.created_on) <=', $tanggal);
+        $this->db->where('(i.is_cancel IS NULL OR i.is_cancel = 2)', null, false);
+        $this->db->group_by('i.id_customer');
+        $cn_q = $this->db->get();
+        if ($cn_q) {
+            foreach ($cn_q->result_array() as $r) {
+                $bayar_map[$r['id_customer']] = (isset($bayar_map[$r['id_customer']]) ? $bayar_map[$r['id_customer']] : 0)
+                    + (float)$r['total_cn_retur'];
             }
         }
 
@@ -179,16 +198,47 @@ class Report_piutang_model extends BF_Model
     }
 
     /**
+     * Total Credit Note (tr_retur jenis 2, status final) per invoice s/d tanggal.
+     * Modul Retur Credit Note tidak mengurangi grand_total invoice, jadi CN
+     * harus dikurangkan di report (sama dengan Report_debt).
+     *
+     * @return array [id_invoice => total_cn]
+     */
+    private function _get_cn_retur_map($tanggal)
+    {
+        $this->db->select('id_invoice');
+        $this->db->select('COALESCE(SUM(total_harga), 0) AS total_cn', false);
+        $this->db->from('tr_retur');
+        $this->db->where('jenis_retur', 2);
+        $this->db->where('status', 2);
+        $this->db->where('tgl_retur <=', $tanggal);
+        $this->db->group_by('id_invoice');
+        $q = $this->db->get();
+
+        $map = [];
+        if ($q) {
+            foreach ($q->result_array() as $r) {
+                $map[$r['id_invoice']] = (float)$r['total_cn'];
+            }
+        }
+        return $map;
+    }
+
+    /**
      * Build report rows: per invoice tampilkan semua baris pembayaran,
      * dengan running total bayar dan sisa piutang di setiap baris.
      */
     private function _build_report_rows($tanggal)
     {
+        // CN dari modul Retur Credit Note per invoice s/d tanggal (tidak mengurangi grand_total).
+        $cn_map = $this->_get_cn_retur_map($tanggal);
+
         // 1. Ambil semua invoice s/d tanggal (nm_customer sudah ada di tr_invoice_sales)
+        // is_cancel = 2 berarti invoice punya Credit Note (masih aktif), bukan dibatalkan.
         $this->db->select('id_invoice, id_customer, nm_customer, created_on AS tgl_invoice, grand_total AS nilai_invoice');
         $this->db->from('tr_invoice_sales');
         $this->db->where('DATE(created_on) <=', $tanggal);
-        $this->db->where('is_cancel', null);
+        $this->db->where('(is_cancel IS NULL OR is_cancel = 2)', null, false);
         $this->db->order_by('nm_customer ASC, created_on ASC, id_invoice ASC');
         $all_invoices = $this->db->get();
 
@@ -230,8 +280,11 @@ class Report_piutang_model extends BF_Model
                 }
             }
 
-            // Skip invoice yang sudah lunas (pelunasan mencakup bayar + CN + pembulatan)
-            if ((float)$inv['nilai_invoice'] <= $total_pelunasan_sd_tgl) {
+            // CN retur invoice ini (jika ada)
+            $cn_retur = isset($cn_map[$inv['id_invoice']]) ? (float)$cn_map[$inv['id_invoice']] : 0;
+
+            // Skip invoice yang sudah lunas (pelunasan mencakup bayar + CN + pembulatan + CN retur)
+            if ((float)$inv['nilai_invoice'] <= $total_pelunasan_sd_tgl + $cn_retur) {
                 continue;
             }
 
@@ -260,8 +313,8 @@ class Report_piutang_model extends BF_Model
                     'tgl_dibuat'     => '',
                     'nilai_bayar'    => '',
                     'total_bayar'    => '',
-                    'sisa_piutang'   => $inv['nilai_invoice'],
-                    'saldo_piutang'  => $inv['nilai_invoice'],
+                    'sisa_piutang'   => (float)$inv['nilai_invoice'] - $cn_retur,
+                    'saldo_piutang'  => (float)$inv['nilai_invoice'] - $cn_retur,
                     'is_first_row'   => true,
                     'rowspan'        => 1,
                 ];
@@ -295,7 +348,7 @@ class Report_piutang_model extends BF_Model
                 foreach ($payments as $idx => $pay) {
                     $running_total += $pay['nilai_bayar'];
                     // $sisa = $inv['nilai_invoice'] - $running_total;
-                    $sisa = $pay['sisa'];
+                    $sisa = (float)$pay['sisa'] - $cn_retur;
 
                     $pay_ts = strtotime($pay['tgl_pembayaran']);
 
@@ -319,7 +372,7 @@ class Report_piutang_model extends BF_Model
                         'nilai_bayar'    => $pay['nilai_bayar'],
                         'total_bayar'    => $running_total,
                         'sisa_piutang'   => $sisa,
-                        'saldo_piutang'  => $saldo_piutang,
+                        'saldo_piutang'  => $saldo_piutang - $cn_retur,
                         'is_first_row'   => ($idx === 0),
                         'rowspan'        => $rowspan,
                     ];
