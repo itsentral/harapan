@@ -1317,6 +1317,60 @@ class Request_payment extends Admin_Controller
 								);
 							}
 						}
+						// Expense petty cash: Biaya D / Petty Cash K, lalu Petty Cash D / Bank K
+						$exp_pc = $this->db->select('pettycash')->get_where('tr_expense', ['no_doc' => $no_doc[$keys]])->row();
+						if (!empty($exp_pc) && $exp_pc->pettycash !== null && $exp_pc->pettycash !== '') {
+							$master_pc = $this->db->get_where('ms_petty_cash', ['id' => $exp_pc->pettycash])->row();
+							if (empty($master_pc)) {
+								$master_pc = $this->db->get_where('ms_petty_cash', ['nama' => $exp_pc->pettycash])->row();
+							}
+							$nama_pc = (!empty($master_pc->nama)) ? $master_pc->nama : $exp_pc->pettycash;
+
+							if (empty($master_pc) || empty($master_pc->coa_pettycash)) {
+								$this->db->trans_rollback();
+								echo json_encode([
+									'hasil' => 0,
+									'pesan' => 'COA Petty Cash untuk "' . $nama_pc . '" belum diisi di master Petty Cash (dokumen ' . $no_doc[$keys] . ').'
+								]);
+								return;
+							}
+
+							$biaya_pc = 0;
+							foreach ($rec as $record) {
+								$biaya_pc += ($record->id_kasbon != '') ? -1 * $record->kasbon : $record->expense;
+							}
+
+							if ($biaya_pc > 0) {
+								$det_Jurnaltes1[] = array(
+									'nomor' => $nomor_jurnal,
+									'tanggal' => $payment_date,
+									'tipe' => 'BUK',
+									'no_perkiraan' => $master_pc->coa_pettycash,
+									'keterangan' => 'Pemakaian Petty Cash ' . $nama_pc . ' - ' . $no_doc[$keys],
+									'no_request' => $no_doc[$keys],
+									'debet' => 0,
+									'kredit' => $biaya_pc,
+									'no_reff' =>  $no_doc[$keys],
+									'jenis_jurnal' => $jenis_jurnal,
+									'nocust' => $nama[$keys]
+								);
+							}
+							if ($bank_nilai[$keys] > 0) {
+								$det_Jurnaltes1[] = array(
+									'nomor' => $nomor_jurnal,
+									'tanggal' => $payment_date,
+									'tipe' => 'BUK',
+									'no_perkiraan' => $master_pc->coa_pettycash,
+									'keterangan' => 'Pengisian Petty Cash ' . $nama_pc . ' - ' . $no_doc[$keys],
+									'no_request' => $no_doc[$keys],
+									'debet' => $bank_nilai[$keys],
+									'kredit' => 0,
+									'no_reff' =>  $no_doc[$keys],
+									'jenis_jurnal' => $jenis_jurnal,
+									'nocust' => $nama[$keys]
+								);
+							}
+						}
 						if ($bank_admin[$keys] > 0) {
 							$coa = '';
 							$rec = $this->db->query("select * from " . DBACC . ".master_oto_jurnal_detail where kode_master_jurnal='" . $jenis_jurnal . "' and menu='admin'")->row();
@@ -1682,6 +1736,75 @@ class Request_payment extends Admin_Controller
 		$this->template->render('list_return_approval');
 	}
 
+	// Halaman review pengembalian expense (lihat data + informasi jurnal sebelum approve / reject)
+	public function view_return_approval($id = '')
+	{
+		$this->db->select('a.*, b.nama as nama_bank');
+		$this->db->from('tr_pengembalian_expense a');
+		$this->db->join(DBACC . '.coa_master b', 'b.no_perkiraan = a.transfer_coa_bank', 'left');
+		$this->db->where('a.id', $id);
+		$return = $this->db->get()->row();
+		if (empty($return)) {
+			show_404();
+		}
+
+		$expense = $this->db->get_where('tr_expense', ['no_doc' => $return->no_doc])->row();
+		$details = !empty($expense) ? $this->db->get_where('tr_expense_detail', ['no_doc' => $expense->no_doc])->result() : [];
+
+		$total_kasbon = 0;
+		$total_expense = 0;
+		foreach ($details as $detail) {
+			$total_kasbon += (float) $detail->kasbon;
+			$total_expense += (float) $detail->expense;
+		}
+		$lebih = round($total_kasbon - $total_expense, 2);
+		if ($lebih <= 0 && !empty($expense) && (float) $expense->lebih_bayar > 0) {
+			$lebih = (float) $expense->lebih_bayar;
+		}
+		$lebih = max($lebih, 0);
+
+		$nama_pelapor = '-';
+		$dept_name = '-';
+		if (!empty($expense)) {
+			$user = $this->db->get_where('users', ['username' => $expense->nama])->row();
+			$nama_pelapor = !empty($user) && !empty($user->nm_lengkap) ? $user->nm_lengkap : $expense->nama;
+			$dept = $this->db->get_where('ms_department', ['id' => $expense->departement])->row();
+			$dept_name = !empty($dept) ? strtoupper($dept->nama) : (string) $expense->departement;
+		}
+
+		// Informasi jurnal: hanya Expense Report kasbon (dokumen lama dan jalur petty cash tidak dijurnal)
+		$this->load->library('expense_jurnal');
+		$jurnal_lines = [];
+		$jurnal_error = '';
+		$jurnal_applicable = (empty($return->jalur_pettycash) && !empty($expense) && $this->expense_jurnal->is_report_expense($expense));
+		if ($jurnal_applicable) {
+			try {
+				$jurnal_lines = $this->expense_jurnal->build_return_lines($expense, $return);
+				foreach ($jurnal_lines as $key => $line) {
+					$jurnal_lines[$key]['nama'] = $this->expense_jurnal->coa_name($line['coa'], ($line['coa'] === Expense_jurnal::COA_PIUTANG_LEBIH_KASBON) ? Expense_jurnal::NM_PIUTANG_LEBIH_KASBON : '');
+				}
+			} catch (Exception $e) {
+				$jurnal_error = $e->getMessage();
+			}
+		}
+
+		$this->template->set([
+			'return' => $return,
+			'expense' => $expense,
+			'total_kasbon' => $total_kasbon,
+			'total_expense' => $total_expense,
+			'lebih' => $lebih,
+			'nama_pelapor' => $nama_pelapor,
+			'dept_name' => $dept_name,
+			'jurnal_applicable' => $jurnal_applicable,
+			'jurnal_lines' => $jurnal_lines,
+			'jurnal_error' => $jurnal_error
+		]);
+		$this->template->page_icon('fa fa-check-square-o');
+		$this->template->title('Review Pengembalian Expense');
+		$this->template->render('detail_return_approval');
+	}
+
 	public function reject_approval()
 	{
 		$post = $this->input->post();
@@ -1768,7 +1891,7 @@ class Request_payment extends Admin_Controller
 
 		$this->db->update('tr_pengembalian_expense', ['status' => 1, 'app_by' => $this->auth->user_id(), 'app_date' => date('Y-m-d H:i:s')], ['id' => $id]);
 
-		// Pengembalian lebih kasbon dari Expense Report kasbon: jurnal Dr Bank / Cr Piutang Kasbon.
+		// Pengembalian lebih kasbon dari Expense Report kasbon: jurnal Dr Bank / Cr Piutang Kelebihan Kasbon.
 		// Dokumen lama dan jalur petty cash tidak dijurnal di sini.
 		$pesan = '';
 		if (!empty($return) && !$was_approved && empty($return->jalur_pettycash)) {

@@ -283,7 +283,7 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 					<tr>
 						<td colspan="5"></td>
 						<td>Total Payment</td>
-						<td class="text-right">
+						<td class="text-right total_payment_col">
 							<?= number_format($total_payment, 2) ?>
 						</td>
 					</tr>
@@ -633,19 +633,26 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		$.ajax({
 			type: 'post',
 			url: siteurl + active_controller + 'set_jurnal',
-			data: {
+			data: $.param({
 				'id_payment': id_payment,
 				'payment_bank': payment_bank,
 				'payment_bank_charge': payment_bank_charge,
 				'bank_charge': bank_charge,
 				'bank': bank
-			},
+			}) + '&' + $('#frm-data [name^="dt["]').serialize(),
 			cache: false,
 			dataType: 'json',
 			success: function(result) {
 				$('.tbody_jurnal').html(result.hasil_jurnal);
 				$('.th_ttl_debit_jurnal').html(number_format(result.ttl_debit));
 				$('.th_ttl_kredit_jurnal').html(number_format(result.ttl_kredit));
+				if (result.error) {
+					swal({
+						title: 'Peringatan',
+						text: result.error,
+						type: 'warning'
+					});
+				}
 			}
 		})
 	}
@@ -705,11 +712,17 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		$('.total_pph').val(ttl_pph);
 		$('.total_pph_col').html(number_format(ttl_pph, 2));
 
-		var nilai_payment = (payment_bank - nilai_pph + nilai_ppn);
+		// DPP baris = jumlah - PPN
+		var nilai_payment = (parseFloat(payment_bank) || 0) - nilai_ppn;
 
 		$('.payment_col_' + id).html(number_format(nilai_payment, 2));
 
 		hitung_kontrol();
+		set_jurnal();
+	});
+
+	$(document).on('change', 'select[name$="[tipe_pph]"]', function() {
+		set_jurnal();
 	});
 
 	$(document).on('change', '.change_nilai_ppn', function() {
@@ -746,11 +759,26 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		$('.total_ppn').val(ttl_ppn);
 		$('.total_ppn_col').html(number_format(ttl_ppn, 2));
 
-		var nilai_payment = (payment_bank - nilai_pph + nilai_ppn);
+		// DPP baris = jumlah - PPN
+		var nilai_payment = (parseFloat(payment_bank) || 0) - nilai_ppn;
 
 		$('.payment_col_' + id).html(number_format(nilai_payment, 2));
 
+		// Total Payment = total jumlah semua dokumen - total PPN
+		var ttl_jumlah = 0;
+		$('[class*="payment_bank_"]').filter('input[type="hidden"]').each(function() {
+			ttl_jumlah += parseFloat($(this).val()) || 0;
+		});
+		var total_payment_baru = ttl_jumlah - ttl_ppn;
+		$('.total_payment').val(total_payment_baru);
+		$('.total_payment_col').html(number_format(total_payment_baru, 2));
+
+		var nilai_payment_bank = $('.input_payment_bank').val();
+		nilai_payment_bank = parseFloat(String(nilai_payment_bank).replace(/,/g, '').trim()) || 0;
+		$('.selisih_col').html(number_format(total_payment_baru - nilai_payment_bank, 2));
+
 		hitung_kontrol();
+		set_jurnal();
 	});
 
 	$(document).on('change', '.input_payment_bank', function() {
@@ -787,6 +815,9 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		// var selisih = parseFloat(total_payment - nilai_payment_bank_charge);
 
 		// $('.selisih_col').html(number_format(selisih, 2));
+
+		// Bank Charge bawah otomatis mengikuti Payment Bank Charge atas (masih bisa diubah manual)
+		$('.bank_charge').val($(this).val());
 
 		hitung_kontrol();
 		set_jurnal();

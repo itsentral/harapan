@@ -3930,14 +3930,22 @@ class Expense extends Admin_Controller
 		$to_doc_file = '';
 		if (!empty($get_pr_dept)) {
 			if (!empty($get_pr_dept->document)) {
-				$doc_file = 'assets/pr/' . $get_pr_dept->document;
+				// default uploads/pr, fallback ke assets/pr untuk file lama
+				$doc_file = 'uploads/pr/' . $get_pr_dept->document;
+				if (!file_exists(FCPATH . $doc_file) && file_exists(FCPATH . 'assets/pr/' . $get_pr_dept->document)) {
+					$doc_file = 'assets/pr/' . $get_pr_dept->document;
+				}
 				$to_doc_file = 'uploads/expense/' . $get_pr_dept->document;
 				$file_name = $get_pr_dept->document;
 			}
 		}
 		if (!empty($get_pr_asset)) {
 			if (!empty($get_pr_asset->dokumen_pendukung)) {
-				$doc_file = 'assets/pr/' . $get_pr_asset->dokumen_pendukung;
+				// default uploads/pr, fallback ke assets/pr bila file hanya ada di sana
+				$doc_file = 'uploads/pr/' . $get_pr_asset->dokumen_pendukung;
+				if (!file_exists(FCPATH . $doc_file) && file_exists(FCPATH . 'assets/pr/' . $get_pr_asset->dokumen_pendukung)) {
+					$doc_file = 'assets/pr/' . $get_pr_asset->dokumen_pendukung;
+				}
 				$to_doc_file = 'uploads/expense/' . $get_pr_asset->dokumen_pendukung;
 				$file_name = $get_pr_asset->dokumen_pendukung;
 			}

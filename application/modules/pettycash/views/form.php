@@ -62,6 +62,20 @@ if (isset($data->id)) $readonly = " readonly"; ?>
 						</select>
 					</div>
 				</div>
+				<div class="form-group ">
+					<label for="coa_pettycash" class="col-sm-2 control-label">COA Petty Cash<b class="text-red">*</b></label>
+					<div class="col-sm-4">
+						<select name="coa_pettycash" id="coa_pettycash" class="form-control select2" placeholder="COA Petty Cash">
+							<option value="">Select an option</option>
+							<?php
+							foreach ($datacoa as $key => $val) {
+								$selected = (isset($data->coa_pettycash) && $data->coa_pettycash == $key) ? ' selected' : '';
+								echo '<option value="' . $key . '" ' . $selected . '>' . $val . '</option>';
+							}
+							?>
+						</select>
+					</div>
+				</div>
 				<div class="box-footer">
 					<div class="form-group">
 						<div class="col-sm-offset-2 col-sm-10">
@@ -84,6 +98,7 @@ if (isset($data->id)) $readonly = " readonly"; ?>
 	$('#frm_data').on('submit', function(e) {
 		e.preventDefault();
 		var errors = "";
+		if ($("#coa_pettycash").val() == "") errors = "COA Petty Cash tidak boleh kosong";
 		if ($("#nama").val() == "") errors = "Nama tidak boleh kosong";
 		if ($("#pengelola").val() == "") errors = "Pengelola tidak boleh kosong";
 		if (errors == "") {

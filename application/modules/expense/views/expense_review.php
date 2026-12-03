@@ -344,6 +344,56 @@ if ($sisa_kembali < 0) $sisa_kembali = 0;
 	</div>
 </div>
 
+<?php
+// Informasi jurnal hanya untuk Expense Report kasbon (jurnal dibuat saat pengembalian disetujui Finance)
+$this->load->library('expense_jurnal');
+$show_jurnal_return = $this->expense_jurnal->is_report_expense($data);
+?>
+<?php if ($show_jurnal_return) : ?>
+<div class="review-card" style="margin-top: 15px;">
+	<div class="review-card-title">
+		<i class="fa fa-book"></i> Informasi Jurnal
+		<small class="text-muted" style="font-weight: normal;">(terbentuk otomatis saat pengembalian disetujui Finance)</small>
+	</div>
+	<div class="table-responsive">
+		<table class="table table-bordered table-striped review-table" width="100%">
+			<thead>
+				<tr>
+					<th width="16%">No. COA</th>
+					<th width="24%">Nama COA</th>
+					<th>Keterangan</th>
+					<th width="14%">Debit</th>
+					<th width="14%">Kredit</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td class="text-center" id="jr_bank_coa">-</td>
+					<td id="jr_bank_nama">(rekening bank belum dipilih)</td>
+					<td>Penerimaan Pengembalian Kelebihan Kasbon <?= htmlspecialchars($data->id_kasbon) ?> - <?= htmlspecialchars($data->no_doc) ?></td>
+					<td class="text-right jr_nominal">-</td>
+					<td class="text-right">-</td>
+				</tr>
+				<tr>
+					<td class="text-center"><?= Expense_jurnal::COA_PIUTANG_LEBIH_KASBON ?></td>
+					<td><?= Expense_jurnal::NM_PIUTANG_LEBIH_KASBON ?></td>
+					<td>Pengembalian Kelebihan Kasbon <?= htmlspecialchars($data->id_kasbon) ?> - <?= htmlspecialchars($data->no_doc) ?></td>
+					<td class="text-right">-</td>
+					<td class="text-right jr_nominal">-</td>
+				</tr>
+			</tbody>
+			<tfoot>
+				<tr style="background-color: #f8fafc; font-weight: bold;">
+					<td colspan="3" class="text-right">Total</td>
+					<td class="text-right jr_nominal">0</td>
+					<td class="text-right jr_nominal">0</td>
+				</tr>
+			</tfoot>
+		</table>
+	</div>
+</div>
+<?php endif; ?>
+
 <!-- 5. TOMBOL AKSI INPUT -->
 <div class="text-center" style="margin-top: 15px; padding-top: 10px;">
 	<button type="submit" name="save" class="btn btn-success btn-flat" id="submit" style="min-width: 140px; margin-right: 8px;">
@@ -371,6 +421,28 @@ if ($sisa_kembali < 0) $sisa_kembali = 0;
 
 <script type="text/javascript">
 	var url_approve = siteurl + 'expense/return_confirm/';
+
+	// Informasi jurnal pengembalian (pratinjau): Dr Bank / Cr Piutang Kelebihan Kasbon
+	function render_jurnal_return() {
+		if (!$('#jr_bank_coa').length) return;
+
+		var bank = $('#transfer_coa_bank').val() || '';
+		var label = bank ? $('#transfer_coa_bank option:selected').text() : '';
+		var nama = bank ? label : '(rekening bank belum dipilih)';
+		if (bank && label.indexOf(bank + ' - ') === 0) nama = label.substring(bank.length + 3);
+
+		var jumlah = parseFloat(String($('#transfer_jumlah').val() || '').replace(/,/g, '')) || 0;
+		var teks = jumlah > 0 ? Number(jumlah).toLocaleString('id-ID') : '-';
+
+		$('#jr_bank_coa').text(bank || '-');
+		$('#jr_bank_nama').text(nama);
+		$('.jr_nominal').each(function() {
+			$(this).text($(this).closest('tfoot').length ? (jumlah > 0 ? teks : '0') : teks);
+		});
+	}
+
+	$(document).on('change input keyup', '#transfer_coa_bank, #transfer_jumlah', render_jurnal_return);
+	render_jurnal_return();
 	
 	$('.divide').divide();
 	$('.select2').select2({

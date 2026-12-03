@@ -874,7 +874,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                         LEFT JOIN tr_invoice_po c ON c.id = a.no_doc
@@ -1006,7 +1006,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                         LEFT JOIN tr_invoice_po c ON c.id = a.no_doc
@@ -1676,7 +1676,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                     WHERE

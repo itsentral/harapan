@@ -276,6 +276,22 @@ class Pembayaran_material_model extends BF_Model
 		echo json_encode($response);
 	}
 
+	/**
+	 * Ambil master petty cash dari nilai tr_expense.pettycash.
+	 * Nilai yang disimpan adalah ms_petty_cash.id; fallback ke nama untuk data lama.
+	 */
+	public function get_master_pettycash($ref)
+	{
+		if ($ref === null || $ref === '') {
+			return null;
+		}
+		$row = $this->db->get_where('ms_petty_cash', ['id' => $ref])->row();
+		if (empty($row)) {
+			$row = $this->db->get_where('ms_petty_cash', ['nama' => $ref])->row();
+		}
+		return $row;
+	}
+
 	public function set_jurnal()
 	{
 		$post = $this->input->post();
@@ -318,10 +334,43 @@ class Pembayaran_material_model extends BF_Model
 			$tgl_bayar = $row->tanggal; // Akses per baris
 		}
 
+		// Pajak per baris payment (dikirim dari form: dt[n][id_payment|tipe_pph|nilai_pph|nilai_ppn])
+		$map_pajak = [];
+		if (!empty($post['dt']) && is_array($post['dt'])) {
+			foreach ($post['dt'] as $dt) {
+				if (empty($dt['id_payment'])) {
+					continue;
+				}
+				$map_pajak[$dt['id_payment']] = [
+					'tipe_pph'  => $dt['tipe_pph'] ?? null,
+					'nilai_pph' => (float) str_replace(',', '', ($dt['nilai_pph'] ?? '0') ?: '0'),
+					'nilai_ppn' => (float) str_replace(',', '', ($dt['nilai_ppn'] ?? '0') ?: '0'),
+				];
+			}
+		}
+
+		$error_pc    = [];  // dokumen petty cash yang COA petty cash-nya belum diisi
+		$ppn_pending = 0;   // PPN item berjalan yang masih harus dikurangkan dari debit biaya/hutang
+		$acc_debit   = 0;
+		$acc_kredit  = 0;
+
 		// Helper untuk append baris (7 kolom konsisten)
-		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar) {
+		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar, &$ppn_pending, &$acc_debit, &$acc_kredit) {
 			$debit  = (float) $debit;
 			$kredit = (float) $kredit;
+
+			// Debit biaya/hutang = nilai dokumen dikurangi PPN (PPN dijurnal di baris sendiri)
+			if ($debit > 0 && $ppn_pending > 0) {
+				$potong       = min($debit, $ppn_pending);
+				$debit       -= $potong;
+				$ppn_pending -= $potong;
+				if ($debit <= 0) {
+					return;
+				}
+			}
+
+			$acc_debit  += $debit;
+			$acc_kredit += $kredit;
 
 			$hasil_jurnal .= '<tr>';
 
@@ -365,7 +414,21 @@ class Pembayaran_material_model extends BF_Model
 			$no_jurnal++;
 		};
 
+		$total_ppn_jurnal = 0;
+		$pph_by_tipe      = []; // tipe_pph => nilai
+
 		foreach ($get_payment as $item_payment) :
+
+			// Pajak item ini (kasbon tidak memakai pajak)
+			$ppn_pending = 0;
+			if ($item_payment->tipe != 'kasbon' && isset($map_pajak[$item_payment->id])) {
+				$pj          = $map_pajak[$item_payment->id];
+				$ppn_pending = max(0, $pj['nilai_ppn']);
+				$total_ppn_jurnal += $ppn_pending;
+				if ($pj['nilai_pph'] > 0 && !empty($pj['tipe_pph'])) {
+					$pph_by_tipe[$pj['tipe_pph']] = ($pph_by_tipe[$pj['tipe_pph']] ?? 0) + $pj['nilai_pph'];
+				}
+			}
 
 			// =========================
 			// KASBON (DETAIL ONLY)
@@ -506,6 +569,26 @@ class Pembayaran_material_model extends BF_Model
 					}
 
 					if ($sum_expense > 0) {
+						// Jalur petty cash:
+						//   Biaya D / Petty Cash K
+						//   Petty Cash D / Bank K (baris bank ditambahkan di bagian global)
+						$get_pc = $this->get_master_pettycash($get_expense->pettycash);
+						$coa_pc = (!empty($get_pc->coa_pettycash)) ? $get_pc->coa_pettycash : null;
+						$nama_pc = (!empty($get_pc->nama)) ? $get_pc->nama : $get_expense->pettycash;
+
+						if ($coa_pc) {
+							$row_coa_pc = $this->accounting->select('a.nama')->get_where('coa_master a', ['a.no_perkiraan' => $coa_pc])->row();
+							$nm_coa_pc  = (!empty($row_coa_pc)) ? $row_coa_pc->nama : $coa_pc;
+
+							$addRow($coa_pc, $nm_coa_pc, 'Pemakaian Petty Cash ' . $nama_pc . ' - ' . $item_payment->no_doc, 0, $sum_expense);
+							$addRow($coa_pc, $nm_coa_pc, 'Pengisian Petty Cash ' . $nama_pc . ' - ' . $item_payment->no_doc, $sum_expense, 0);
+
+							$ttl_kredit += $sum_expense;
+							$ttl_debit  += $sum_expense;
+						} else {
+							$error_pc[] = 'COA Petty Cash untuk "' . $nama_pc . '" belum diisi di master Petty Cash (dokumen ' . $item_payment->no_doc . ').';
+						}
+
 						$total_bank_main += $sum_expense;
 						$ket_bank[]       = 'Expense ' . $item_payment->no_doc;
 					}
@@ -675,6 +758,47 @@ class Pembayaran_material_model extends BF_Model
 
 		endforeach;
 
+		$ppn_pending = 0;
+
+		// =========================
+		// PAJAK: PPN (debit) & PPh (kredit)
+		// =========================
+		$coa_ppn = '1107-01-06';
+		$coa_pph_map = [
+			'3' => '2103-01-02', // PPh 21
+			'1' => '2103-01-03', // PPh 23
+			'2' => '2103-01-04', // PPh 4(2)
+		];
+		$ket_pph_map = [
+			'3' => 'PPh 21',
+			'1' => 'PPh 23',
+			'2' => 'PPh 4(2)',
+		];
+
+		$list_coa_pajak = array_merge([$coa_ppn], array_values($coa_pph_map));
+		$this->accounting->select('a.no_perkiraan, a.nama');
+		$this->accounting->from('coa_master a');
+		$this->accounting->where_in('a.no_perkiraan', $list_coa_pajak);
+		$map_nm_pajak = [];
+		$q_pajak = $this->accounting->get();
+		if ($q_pajak) {
+			foreach ($q_pajak->result() as $r_pajak) {
+				$map_nm_pajak[$r_pajak->no_perkiraan] = $r_pajak->nama;
+			}
+		}
+
+		if ($total_ppn_jurnal > 0) {
+			$addRow($coa_ppn, $map_nm_pajak[$coa_ppn] ?? 'PPN', 'PPN', $total_ppn_jurnal, 0);
+		}
+
+		foreach ($pph_by_tipe as $tipe_pph => $nilai_pph) {
+			if (!isset($coa_pph_map[$tipe_pph])) {
+				continue;
+			}
+			$coa_p = $coa_pph_map[$tipe_pph];
+			$addRow($coa_p, $map_nm_pajak[$coa_p] ?? $ket_pph_map[$tipe_pph], $ket_pph_map[$tipe_pph], 0, $nilai_pph);
+		}
+
 		// =========================
 		// BARIS GLOBAL (CUMA SEKALI)
 		// =========================
@@ -716,10 +840,12 @@ class Pembayaran_material_model extends BF_Model
 			$ttl_kredit += $admin_credit;
 		}
 
+		// Total dihitung dari baris yang benar-benar ditampilkan
 		$response = [
 			'hasil_jurnal' => $hasil_jurnal,
-			'ttl_debit'    => $ttl_debit,
-			'ttl_kredit'   => $ttl_kredit
+			'ttl_debit'    => $acc_debit,
+			'ttl_kredit'   => $acc_kredit,
+			'error'        => implode("\n", $error_pc)
 		];
 
 		echo json_encode($response);

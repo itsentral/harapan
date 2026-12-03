@@ -170,9 +170,9 @@ $ENABLE_DELETE  = has_permission('Payment.Delete');
 								} else {
 									swal({
 										title: "Gagal!",
-										text: "Data Gagal Di Update",
+										text: (msg.pesan ? msg.pesan : "Data Gagal Di Update"),
 										type: "error",
-										timer: 1500,
+										timer: (msg.pesan ? 6000 : 1500),
 										showConfirmButton: false
 									});
 								};

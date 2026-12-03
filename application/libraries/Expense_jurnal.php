@@ -21,6 +21,9 @@ class Expense_jurnal
 	const COA_HUTANG_EXPENSE = '2104-01-04';
 	const NM_HUTANG_EXPENSE = 'Hutang Expense';
 
+	const COA_PIUTANG_LEBIH_KASBON = '1102-01-06';
+	const NM_PIUTANG_LEBIH_KASBON = 'Piutang Kelebihan Kasbon';
+
 	protected $CI;
 
 	public function __construct()
@@ -117,10 +120,18 @@ class Expense_jurnal
 			];
 		}
 
-		// Kredit: Piutang Kasbon
-		//  - verifikasi: sebesar yang direalisasikan (sisa lebih kasbon tetap di piutang sampai dikembalikan)
-		//  - langsung  : sebesar kasbon penuh (sisa langsung diselesaikan lewat bank)
-		$kredit_piutang = ($mode === self::MODE_LANGSUNG) ? $total_kasbon : min($total_kasbon, $total_expense);
+		// Lebih kasbon (mode verifikasi): sisa dipindahkan dari Piutang Kasbon ke Piutang Kelebihan Kasbon sampai dikembalikan
+		if ($selisih > 0 && $mode !== self::MODE_LANGSUNG) {
+			$lines[] = [
+				'coa' => self::COA_PIUTANG_LEBIH_KASBON,
+				'debit' => $selisih,
+				'kredit' => 0,
+				'keterangan' => 'Piutang Kelebihan Kasbon (Menunggu Pengembalian ke Rekening Perusahaan) ' . $no_kasbon . ' - ' . $no_doc
+			];
+		}
+
+		// Kredit: Piutang Kasbon sebesar kasbon penuh
+		$kredit_piutang = $total_kasbon;
 		if ($kredit_piutang > 0) {
 			if (empty($kasbon_coa)) {
 				throw new Exception('COA Piutang Kasbon pada kasbon ' . $no_kasbon . ' belum diisi.');
@@ -193,8 +204,8 @@ class Expense_jurnal
 		return $built;
 	}
 
-	// Jurnal saat pengembalian lebih kasbon disetujui: Dr Bank / Cr Piutang Kasbon
-	public function post_return($expense, $kasbon, $return)
+	// Baris jurnal pengembalian lebih kasbon: Dr Bank / Cr Piutang Kelebihan Kasbon (dipakai posting dan tampilan informasi jurnal)
+	public function build_return_lines($expense, $return)
 	{
 		$bank_coa = $return->transfer_coa_bank;
 		$amount = round((float) $return->transfer_jumlah, 2);
@@ -204,12 +215,8 @@ class Expense_jurnal
 		if ($amount <= 0) {
 			throw new Exception('Nominal pengembalian tidak valid.');
 		}
-		if (empty($kasbon) || empty($kasbon->coa)) {
-			throw new Exception('COA Piutang Kasbon pada kasbon ' . $expense->id_kasbon . ' belum diisi.');
-		}
 
-		$tgl = !empty($return->transfer_tanggal) ? $return->transfer_tanggal : date('Y-m-d');
-		$lines = [
+		return [
 			[
 				'coa' => $bank_coa,
 				'debit' => $amount,
@@ -217,14 +224,33 @@ class Expense_jurnal
 				'keterangan' => 'Penerimaan Pengembalian Kelebihan Kasbon ' . $expense->id_kasbon . ' - ' . $expense->no_doc
 			],
 			[
-				'coa' => $kasbon->coa,
+				'coa' => self::COA_PIUTANG_LEBIH_KASBON,
 				'debit' => 0,
 				'kredit' => $amount,
-				'keterangan' => 'Pengembalian Kasbon ' . $expense->id_kasbon . ' - ' . $expense->no_doc
+				'keterangan' => 'Pengembalian Kelebihan Kasbon ' . $expense->id_kasbon . ' - ' . $expense->no_doc
 			]
 		];
+	}
+
+	// Jurnal saat pengembalian lebih kasbon disetujui: Dr Bank / Cr Piutang Kelebihan Kasbon
+	public function post_return($expense, $kasbon, $return)
+	{
+		$lines = $this->build_return_lines($expense, $return);
+		$tgl = !empty($return->transfer_tanggal) ? $return->transfer_tanggal : date('Y-m-d');
 
 		return $this->post($expense->no_doc, 'Pengembalian Kasbon', 'BUM', 'BUM', $tgl, $lines, 'Pengembalian Kasbon ' . $expense->no_doc, $expense->departement);
+	}
+
+	protected function default_coa_name($coa)
+	{
+		if ($coa === self::COA_HUTANG_EXPENSE) {
+			return self::NM_HUTANG_EXPENSE;
+		}
+		if ($coa === self::COA_PIUTANG_LEBIH_KASBON) {
+			return self::NM_PIUTANG_LEBIH_KASBON;
+		}
+
+		return '';
 	}
 
 	protected function exists($no_transaksi, $jenis)
@@ -268,30 +294,40 @@ class Expense_jurnal
 			throw new Exception('Pembuatan nomor jurnal sedang digunakan proses lain. Coba lagi.');
 		}
 
+		$nomor_gl = '';
+		$counter_taken = false; // JV: nomorJC sudah dinaikkan saat nomor diambil (sama seperti Jurnal_model::get_Nomor_Jurnal_Sales)
 		try {
 			$yy = date('y', strtotime($tgl));
 			$mm = $this->roman(date('n', strtotime($tgl)));
 
-			// nomor jurnal tr_jurnal: NNNNN-AJV-{bulan romawi}-{yy}
+			// nomor tr_jurnal: NNNNN-AJV-{bulan romawi}-{yy}
 			$suffix = '-' . $kode . '-' . $mm . '-' . $yy;
 			$max = $db->query('SELECT MAX(no_jurnal) AS maxp FROM tr_jurnal WHERE no_jurnal LIKE ?', ['%' . $suffix])->row();
 			$urut = (!empty($max) && !empty($max->maxp)) ? ((int) substr($max->maxp, 0, 5)) + 1 : 1;
 			$no_jurnal = sprintf('%05d', $urut) . $suffix;
 
-			// nomor GL: 101-{kode}{yy}NNNNN  (contoh 101-AJV2600001)
-			$prefix_gl = '101-' . $kode . $yy;
-			$max_gl = $db->query('SELECT MAX(nomor) AS maxn FROM ' . DBACC . '.japh WHERE nomor LIKE ?', [$prefix_gl . '%'])->row();
-			$urut_gl = (!empty($max_gl) && !empty($max_gl->maxn)) ? ((int) substr($max_gl->maxn, strlen($prefix_gl))) + 1 : 1;
-			$nomor_gl = $prefix_gl . sprintf('%05d', $urut_gl);
+			// nomor GL mengikuti modul surat jalan / invoice: counter di pastibisa_tb_cabang (nocab 101)
+			$cab = $db->query('SELECT subcab, nomorJC, nobum FROM ' . DBACC . ".pastibisa_tb_cabang WHERE nocab = '101'")->row();
+			if (empty($cab)) {
+				throw new Exception('Data cabang 101 pada pastibisa_tb_cabang tidak ditemukan.');
+			}
+			if ($tipe === 'BUM') {
+				// get_Nomor_Jurnal_BUM: 101BM{yy}{nobum+1}
+				$nomor_gl = '101BM' . $yy . str_pad((int) $cab->nobum + 1, 5, '0', STR_PAD_LEFT);
+			} else {
+				// get_Nomor_Jurnal_Sales: 101-{subcab}JV{yy}{nomorJC+1}; counter naik saat nomor diambil
+				$nomor_gl = '101-' . $cab->subcab . 'JV' . $yy . str_pad((int) $cab->nomorJC + 1, 5, '0', STR_PAD_LEFT);
+				$db->query('UPDATE ' . DBACC . ".pastibisa_tb_cabang SET nomorJC=(nomorJC + 1), lastupdate=? WHERE nocab='101'", [date('Y-m-d')]);
+				$counter_taken = true;
+			}
 
 			$user_id = $this->CI->auth->user_id();
-			$user_name = $this->CI->auth->user_name();
 			$now = date('Y-m-d H:i:s');
 
 			$rows_tr = [];
 			$rows_gl = [];
 			foreach ($lines as $line) {
-				$nm_coa = $this->coa_name($line['coa'], ($line['coa'] === self::COA_HUTANG_EXPENSE) ? self::NM_HUTANG_EXPENSE : '');
+				$nm_coa = $this->coa_name($line['coa'], $this->default_coa_name($line['coa']));
 				$d = (int) round((float) $line['debit']);
 				$k = (int) round((float) $line['kredit']);
 
@@ -317,13 +353,13 @@ class Expense_jurnal
 					'tipe' => $tipe,
 					'nomor' => $nomor_gl,
 					'tanggal' => $tgl,
-					'no_reff' => $no_transaksi,
 					'no_perkiraan' => $line['coa'],
 					'keterangan' => substr($line['keterangan'], 0, 350),
+					'no_reff' => $no_transaksi,
 					'debet' => $d,
 					'kredit' => $k,
-					'created_on' => $now,
-					'created_by' => $user_id
+					'created_by' => $user_id,
+					'created_on' => $now
 				];
 			}
 
@@ -332,7 +368,7 @@ class Expense_jurnal
 				throw new Exception('Gagal menyimpan jurnal.');
 			}
 
-			// Tabel GL (jurnal, japh) bertipe MyISAM sehingga tidak bisa di-rollback.
+			// Tabel GL (jurnal, javh, jarh) bertipe MyISAM sehingga tidak bisa di-rollback.
 			// Karena itu diposting paling akhir, dan dihapus kembali bila ada langkah GL yang gagal.
 			try {
 				foreach ($rows_gl as $row_gl) {
@@ -341,27 +377,69 @@ class Expense_jurnal
 					}
 				}
 
-				$ok = $db->insert(DBACC . '.japh', [
-					'nomor' => $nomor_gl,
-					'tgl' => $tgl,
-					'jml' => $debit,
-					'kdcab' => '101',
-					'jenis_reff' => $tipe,
-					'no_reff' => $no_transaksi,
-					'jenis_ap' => 'V',
-					'note' => substr($note, 0, 350),
-					'user_id' => $user_name,
-					'ho_valid' => '',
-					'batal' => '0'
-				]);
+				if ($tipe === 'BUM') {
+					// header Bank Masuk: jarh (seperti Jurnal_fn)
+					$ok = $db->insert(DBACC . '.jarh', [
+						'nomor' => $nomor_gl,
+						'kd_pembayaran' => $no_transaksi,
+						'tgl' => $tgl,
+						'jml' => $debit,
+						'kdcab' => '101',
+						'jenis_reff' => $no_transaksi,
+						'no_reff' => $no_transaksi,
+						'customer' => '-',
+						'terima_dari' => '-',
+						'jenis_ar' => 'V',
+						'note' => substr($note, 0, 350),
+						'valid' => $user_id,
+						'tgl_valid' => $tgl,
+						'user_id' => $user_id,
+						'tgl_invoice' => $tgl,
+						'ho_valid' => '',
+						'batal' => '0'
+					]);
+				} else {
+					// header JV: javh (seperti surat jalan / invoice)
+					$ok = $db->insert(DBACC . '.javh', [
+						'nomor' => $nomor_gl,
+						'tgl' => $tgl,
+						'jml' => $debit,
+						'koreksi_no' => '-',
+						'kdcab' => '101',
+						'jenis' => 'JV',
+						'keterangan' => substr($note, 0, 350),
+						'bulan' => date('m', strtotime($tgl)),
+						'tahun' => date('Y', strtotime($tgl)),
+						'user_id' => $user_id,
+						'memo' => $no_transaksi,
+						'tgl_jvkoreksi' => $tgl,
+						'ho_valid' => ''
+					]);
+				}
 				if (!$ok) {
 					throw new Exception('Gagal menyimpan header jurnal GL.');
 				}
+
+				// naikkan counter (seperti surat jalan / invoice: UPDATE manual setelah jurnal tersimpan)
+				if ($tipe === 'BUM') {
+					$ok = $db->query('UPDATE ' . DBACC . ".pastibisa_tb_cabang SET nobum=nobum + 1 WHERE nocab='101'");
+				} else {
+					$ok = $db->query('UPDATE ' . DBACC . ".pastibisa_tb_cabang SET nomorJC=nomorJC + 1 WHERE nocab='101'");
+				}
+				if (!$ok) {
+					throw new Exception('Gagal memperbarui nomor urut jurnal.');
+				}
 			} catch (Exception $e) {
-				$db->delete(DBACC . '.jurnal', ['nomor' => $nomor_gl]);
-				$db->delete(DBACC . '.japh', ['nomor' => $nomor_gl]);
+				$db->delete(DBACC . '.jurnal', ['nomor' => $nomor_gl, 'tipe' => $tipe]);
+				$db->delete(DBACC . ($tipe === 'BUM' ? '.jarh' : '.javh'), ['nomor' => $nomor_gl]);
 				throw $e;
 			}
+		} catch (Exception $e) {
+			if ($counter_taken) {
+				// kembalikan nomor yang sudah diambil agar tidak ada lompatan akibat kegagalan
+				$db->query('UPDATE ' . DBACC . ".pastibisa_tb_cabang SET nomorJC=nomorJC - 1 WHERE nocab='101'");
+			}
+			throw $e;
 		} finally {
 			$db->query('SELECT RELEASE_LOCK(?)', ['expense_jurnal_number']);
 		}

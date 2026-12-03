@@ -1686,6 +1686,23 @@ class Pembayaran_material extends Admin_Controller
 			return;
 		}
 
+		// -------- validasi COA Petty Cash untuk expense petty cash --------
+		foreach ($rows as $r_pc) {
+			if ($r_pc->tipe != 'expense') continue;
+			$exp_pc = $this->db->select('pettycash')->get_where('tr_expense', ['no_doc' => $r_pc->no_doc])->row();
+			if (empty($exp_pc) || $exp_pc->pettycash === null || $exp_pc->pettycash === '') continue;
+
+			$master_pc = $this->Pembayaran_material_model->get_master_pettycash($exp_pc->pettycash);
+			if (empty($master_pc) || empty($master_pc->coa_pettycash)) {
+				$nm_pc = (!empty($master_pc->nama)) ? $master_pc->nama : $exp_pc->pettycash;
+				echo json_encode([
+					'status' => 0,
+					'pesan'  => 'COA Petty Cash untuk "' . $nm_pc . '" belum diisi di master Petty Cash (dokumen ' . $r_pc->no_doc . ').'
+				]);
+				return;
+			}
+		}
+
 		if (!empty($post['tgl_bayar'])) {
 			$tgl_bayar = $post['tgl_bayar'];
 		} else {

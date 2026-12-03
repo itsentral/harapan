@@ -472,7 +472,7 @@ class Pr_asset_model extends BF_model
 	{
 		$post = $this->input->post();
 
-		$config['upload_path'] = './assets/pr/';
+		$config['upload_path'] = './uploads/pr/';
 		$config['allowed_types'] = '*';
 		$config['remove_spaces'] = TRUE;
 		$config['encrypt_name'] = TRUE;

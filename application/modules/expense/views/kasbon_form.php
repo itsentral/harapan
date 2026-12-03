@@ -267,6 +267,7 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 								<?php endif; ?>
 								<input type="hidden" name="tipe_pr" id="tipe_pr" value="<?= (isset($list_detail_pr_kasbon[0]['tipe_pr'])) ? $list_detail_pr_kasbon[0]['tipe_pr'] : null ?>">
 								<span class="help-block text-muted" style="font-size: 12px; margin-top: 4px;"><i class="fa fa-info-circle"></i> Pilih No. PR untuk memuat daftar material</span>
+								<div id="pr_doc_link" style="margin-top: 6px;"></div>
 							</div>
 						</div>
 					</div>
@@ -576,6 +577,38 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		}
 		return s.join(dec);
 	}
+
+	function load_pr_doc_link(no_pr) {
+		$('#pr_doc_link').html('');
+		if (!no_pr) return;
+		$.ajax({
+			type: 'post',
+			url: siteurl + active_controller + 'copy_pr_doc',
+			data: {
+				'no_pr': no_pr
+			},
+			dataType: 'json',
+			success: function(result) {
+				if (result.file_name) {
+					var a = $('<a>', {
+						href: '<?= base_url() ?>' + result.doc_file,
+						target: '_blank',
+						'class': 'btn btn-xs btn-info'
+					}).html('<i class="fa fa-paperclip"></i> Lampiran PR: ').append(document.createTextNode(result.file_name));
+					$('#pr_doc_link').append(a);
+				} else {
+					$('#pr_doc_link').html('<span class="text-muted">PR ini tidak memiliki lampiran</span>');
+				}
+			}
+		});
+	}
+
+	$(document).on('change', '#search_pr_non_po', function() {
+		load_pr_doc_link($(this).val());
+	});
+	$(function() {
+		load_pr_doc_link($('#search_pr_non_po').val());
+	});
 
 	$(document).on('change', '#search_pr_non_po', function(e) {
 		// e.preventDefault();

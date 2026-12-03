@@ -84,6 +84,7 @@ class Pettycash extends Admin_Controller
         $coa = implode(';', $coadata);
         $budget    = $this->input->post("budget");
         $approval    = $this->input->post("approval");
+        $coa_pettycash = $this->input->post("coa_pettycash");
         if ($id != "") {
             $data = array(
                 array(
@@ -92,6 +93,7 @@ class Pettycash extends Admin_Controller
                     'pengelola' => $pengelola,
                     'keterangan' => $keterangan,
                     'coa' => $coa,
+                    'coa_pettycash' => $coa_pettycash,
                     'budget' => $budget,
                     'approval' => $approval,
                 )
@@ -110,6 +112,7 @@ class Pettycash extends Admin_Controller
                 'pengelola' => $pengelola,
                 'keterangan' => $keterangan,
                 'coa' => $coa,
+                'coa_pettycash' => $coa_pettycash,
                 'budget' => $budget,
                 'approval' => $approval,
             );

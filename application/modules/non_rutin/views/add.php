@@ -97,7 +97,7 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 				<div class='col-sm-4  text-right'>
 					<input type='file' id='upload_spk' name='upload_spk' class='form-control input-md' placeholder='Upload Document'>
 					<?php if (!empty($upload_spk)) { ?>
-						<a href='<?= base_url('assets/pr/' . $upload_spk); ?>' target='_blank' title='Download' data-role='qtip'>Download</a>
+						<a href='<?= base_url('uploads/pr/' . $upload_spk); ?>' target='_blank' title='Download' data-role='qtip'>Download</a>
 					<?php } ?>
 				</div>
 			</div>

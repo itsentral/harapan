@@ -47,7 +47,7 @@
 			<div class="text-center">
 				<?php
 				echo form_button(array('type' => 'button', 'class' => 'btn btn-default', 'style' => 'min-width:100px; margin: 5px 0px 5px 0px;', 'content' => 'Kembali', 'id' => 'back')) . ' ';
-				echo form_button(array('type' => 'button', 'class' => 'btn btn-success', 'style' => 'min-width:100px; margin: 5px 5px 5px 0px;', 'value' => 'Buat PO', 'content' => 'Buat PO', 'id' => 'save_rfq')) . ' ';
+				echo form_button(array('type' => 'button', 'class' => 'btn btn-success', 'style' => 'min-width:100px; margin: 5px 5px 5px 0px;', 'value' => 'Buat PO', 'content' => 'Buat', 'id' => 'save_rfq')) . ' ';
 				?>
 			</div>
 		</div>

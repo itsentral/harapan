@@ -380,6 +380,95 @@ $bukti_pengembalian = (isset($data->bukti_pengembalian) && $data->bukti_pengemba
 					</div>
 				</div>
 			</div>
+
+<?php
+// ===== Informasi Jurnal =====
+// create/edit : pratinjau dinamis (JS) | approval/view belum diproses : pratinjau server | sudah diproses : jurnal terposting
+$this->load->library('expense_jurnal');
+$jr_static = (($stsview == 'view' || $stsview == 'approval') && isset($data));
+$jr_error = '';
+$jr_lines = [];
+$jr_posted = false;
+$jr_judul = 'terbentuk otomatis saat Approve';
+if ($jr_static) {
+if ((string) $data->status === '0') {
+$jr_details = [];
+foreach ($detail_items as $jr_item) {
+$jr_details[] = ['id_kasbon' => $data->id_kasbon, 'kasbon' => $jr_item['total_kasbon'], 'expense' => 0, 'coa' => '', 'deskripsi' => ''];
+$jr_details[] = ['id_kasbon' => '', 'kasbon' => 0, 'expense' => round($jr_item['qty'] * $jr_item['harga'], 2), 'coa' => $jr_item['coa'], 'deskripsi' => $jr_item['deskripsi']];
+}
+try {
+$jr_built = $this->expense_jurnal->build_approval_lines($jr_details, isset($data_kasbon->coa) ? $data_kasbon->coa : '', $kasbon_mode, $transfer_bank, $data->no_doc, $data->id_kasbon);
+$jr_lines = $jr_built['lines'];
+} catch (Exception $e) {
+$jr_error = $e->getMessage();
+}
+} else {
+// dokumen sudah di-approve: tampilkan jurnal yang benar-benar terposting
+$jr_posted = true;
+$jr_judul = 'jurnal yang terposting saat Approve';
+$jr_rows = $this->db->order_by('id', 'ASC')->get_where('tr_jurnal', ['no_transaksi' => $data->no_doc, 'jenis_transaksi' => 'Expense Report'])->result();
+foreach ($jr_rows as $jr_row) {
+$jr_lines[] = ['coa' => $jr_row->coa, 'nama' => $jr_row->nm_coa, 'debit' => (float) $jr_row->debit, 'kredit' => (float) $jr_row->kredit, 'keterangan' => $jr_row->keterangan];
+}
+}
+}
+$jr_total_debit = 0;
+$jr_total_kredit = 0;
+?>
+<div class="section-title" style="margin-top: 20px;">
+<i class="fa fa-book"></i> Informasi Jurnal
+<small class="text-muted" style="font-weight: normal;">&nbsp;(<?= $jr_judul ?>)</small>
+</div>
+<?php if ($jr_error !== '') : ?>
+<div class="alert alert-warning"><i class="fa fa-exclamation-triangle"></i> Jurnal belum dapat dibentuk: <?= htmlspecialchars($jr_error) ?></div>
+<?php elseif ($jr_static && $jr_posted && empty($jr_lines)) : ?>
+<div class="alert alert-info"><i class="fa fa-info-circle"></i> Tidak ditemukan jurnal Expense Report untuk dokumen ini.</div>
+<?php else : ?>
+<div class="table-responsive">
+<table class="table table-bordered table-striped table-condensed" id="tbl_jurnal">
+<thead>
+<tr style="background:#3c8dbc; color:#fff;">
+<th class="text-center" width="16%">No. COA</th>
+<th class="text-center" width="24%">Nama COA</th>
+<th class="text-center">Keterangan</th>
+<th class="text-center" width="14%">Debit</th>
+<th class="text-center" width="14%">Kredit</th>
+</tr>
+</thead>
+<tbody id="jurnal_body">
+<?php foreach ($jr_lines as $jr_line) :
+$jr_total_debit += (float) $jr_line['debit'];
+$jr_total_kredit += (float) $jr_line['kredit'];
+$jr_nama = isset($jr_line['nama']) ? $jr_line['nama'] : $this->expense_jurnal->coa_name($jr_line['coa'], ($jr_line['coa'] == Expense_jurnal::COA_HUTANG_EXPENSE) ? Expense_jurnal::NM_HUTANG_EXPENSE : '');
+?>
+<tr>
+<td class="text-center"><?= htmlspecialchars($jr_line['coa']) ?></td>
+<td><?= htmlspecialchars($jr_nama) ?></td>
+<td><?= htmlspecialchars($jr_line['keterangan']) ?></td>
+<td class="text-right"><?= $jr_line['debit'] > 0 ? number_format($jr_line['debit'], 2) : '-' ?></td>
+<td class="text-right"><?= $jr_line['kredit'] > 0 ? number_format($jr_line['kredit'], 2) : '-' ?></td>
+</tr>
+<?php endforeach; ?>
+</tbody>
+<tfoot>
+<tr style="font-weight:bold; background:#f8fafc;">
+<td colspan="3" class="text-right">Total</td>
+<td class="text-right" id="jurnal_total_debit"><?= number_format($jr_total_debit, 2) ?></td>
+<td class="text-right" id="jurnal_total_kredit"><?= number_format($jr_total_kredit, 2) ?></td>
+</tr>
+</tfoot>
+</table>
+</div>
+<?php if ($jr_static && !$jr_posted && $selisih > 0 && $kasbon_mode !== 'langsung') : ?>
+<p class="text-muted"><i class="fa fa-info-circle"></i> Sisa lebih kasbon dipindahkan ke Piutang Kelebihan Kasbon sampai dikembalikan lewat menu Pengembalian Expense (jurnal Dr Bank / Cr Piutang Kelebihan Kasbon dibuat saat pengembalian diverifikasi).</p>
+<?php elseif ($jr_static && !$jr_posted && $selisih < 0 && $kasbon_mode !== 'langsung') : ?>
+<p class="text-muted"><i class="fa fa-info-circle"></i> Lebih expense dicatat sebagai Hutang Expense dan dilunasi lewat Request Payment lalu Pembayaran.</p>
+<?php endif; ?>
+<?php if (!$jr_static) : ?>
+<p class="text-muted" id="jurnal_note" style="margin-top:0;"><i class="fa fa-info-circle"></i> Pratinjau, berubah mengikuti isian di atas. Jurnal baru terbentuk saat dokumen di-approve.</p>
+<?php endif; ?>
+<?php endif; ?>
 		</div>
 
 		<div class="box-footer text-center" style="background-color: #f9f9f9; padding: 15px;">
@@ -400,6 +489,140 @@ $bukti_pengembalian = (isset($data->bukti_pengembalian) && $data->bukti_pengemba
 	var url_save = siteurl + 'expense/save/';
 	var url_approve = siteurl + 'expense/approve/';
 	var stsview = '<?= $stsview ?>';
+
+// ===== Informasi Jurnal (pratinjau saat create/edit) =====
+var JR = {
+mode: '<?= $kasbon_mode ?>',
+noKasbon: <?= json_encode($no_doc_kasbon) ?>,
+noDoc: <?= json_encode(isset($data->no_doc) ? $data->no_doc : '') ?>,
+kasbonCoa: <?= json_encode(isset($data_kasbon->coa) ? (string) $data_kasbon->coa : '') ?>,
+kasbonNama: <?= json_encode(isset($data_kasbon->coa) ? $this->expense_jurnal->coa_name($data_kasbon->coa, '') : '') ?>,
+hutangCoa: <?= json_encode(Expense_jurnal::COA_HUTANG_EXPENSE) ?>,
+hutangNama: <?= json_encode(Expense_jurnal::NM_HUTANG_EXPENSE) ?>,
+		lebihCoa: <?= json_encode(Expense_jurnal::COA_PIUTANG_LEBIH_KASBON) ?>,
+		lebihNama: <?= json_encode(Expense_jurnal::NM_PIUTANG_LEBIH_KASBON) ?>
+};
+
+function jr_fmt(n) {
+return n > 0 ? Number(n).toLocaleString('id-ID', {
+minimumFractionDigits: 2,
+maximumFractionDigits: 2
+}) : '-';
+}
+
+function render_jurnal() {
+if (stsview == 'view' || stsview == 'approval' || !$('#jurnal_body').length) return;
+
+var noDoc = JR.noDoc || '(No. dokumen otomatis)';
+var totalKasbon = 0,
+totalExpense = 0,
+lines = [];
+
+$('.delAll').each(function() {
+var id = this.id.replace('tr1_', '');
+totalKasbon += to_num($('#kasbon_' + id).val());
+var exp = to_num($('#expense_' + id).val());
+if (exp > 0) {
+totalExpense += exp;
+var sel = $('#coa_' + id);
+var coa = sel.val() || '';
+var nama = coa ? sel.find('option:selected').text() : '(COA belum dipilih)';
+if (coa && nama.indexOf(coa + ' - ') === 0) nama = nama.substring(coa.length + 3);
+var desk = $.trim($('#deskripsi_' + id).val());
+lines.push({
+coa: coa || '-',
+nama: nama,
+ket: 'Realisasi Kasbon ' + JR.noKasbon + ' - ' + noDoc + (desk ? ' - ' + desk : ''),
+d: exp,
+k: 0
+});
+}
+});
+
+totalKasbon = Math.round(totalKasbon * 100) / 100;
+totalExpense = Math.round(totalExpense * 100) / 100;
+var selisih = Math.round((totalKasbon - totalExpense) * 100) / 100;
+var langsung = (JR.mode === 'langsung');
+
+var bankCoa = $('#transfer_coa_bank').val() || '';
+var bankNama = bankCoa ? $('#transfer_coa_bank option:selected').text() : '(rekening bank belum dipilih)';
+if (bankCoa && bankNama.indexOf(bankCoa + ' - ') === 0) bankNama = bankNama.substring(bankCoa.length + 3);
+
+// lebih kasbon (verifikasi): sisa dipindahkan ke Piutang Kelebihan Kasbon sampai dikembalikan
+if (selisih > 0 && !langsung) {
+lines.push({
+coa: JR.lebihCoa,
+nama: JR.lebihNama,
+ket: 'Piutang Kelebihan Kasbon (Menunggu Pengembalian ke Rekening Perusahaan) ' + JR.noKasbon + ' - ' + noDoc,
+d: selisih,
+k: 0
+});
+}
+
+var kreditPiutang = totalKasbon;
+if (kreditPiutang > 0) {
+lines.push({
+coa: JR.kasbonCoa || '-',
+nama: JR.kasbonNama || '(COA Piutang Kasbon belum diisi)',
+ket: 'Pertanggungjawaban Kasbon ' + JR.noKasbon + ' - ' + noDoc,
+d: 0,
+k: kreditPiutang
+});
+}
+
+if (selisih < 0) {
+if (langsung) {
+lines.push({
+coa: bankCoa || '-',
+nama: bankNama,
+ket: 'Pembayaran Reimburse Lebih Expense ' + noDoc,
+d: 0,
+k: Math.abs(selisih)
+});
+} else {
+lines.push({
+coa: JR.hutangCoa,
+nama: JR.hutangNama,
+ket: 'Lebih Expense (Reimburse Kantor ke Karyawan) - ' + noDoc,
+d: 0,
+k: Math.abs(selisih)
+});
+}
+} else if (selisih > 0 && langsung) {
+lines.push({
+coa: bankCoa || '-',
+nama: bankNama,
+ket: 'Penerimaan Pengembalian Kelebihan Kasbon ' + JR.noKasbon + ' - ' + noDoc,
+d: selisih,
+k: 0
+});
+}
+
+var body = $('#jurnal_body').empty();
+var td = 0,
+tk = 0;
+$.each(lines, function(i, ln) {
+td += ln.d;
+tk += ln.k;
+var tr = $('<tr></tr>');
+tr.append($('<td class="text-center"></td>').text(ln.coa));
+tr.append($('<td></td>').text(ln.nama));
+tr.append($('<td></td>').text(ln.ket));
+tr.append($('<td class="text-right"></td>').text(jr_fmt(ln.d)));
+tr.append($('<td class="text-right"></td>').text(jr_fmt(ln.k)));
+body.append(tr);
+});
+if (!lines.length) {
+body.append('<tr><td colspan="5" class="text-center text-muted">Belum ada realisasi expense.</td></tr>');
+}
+$('#jurnal_total_debit').text(jr_fmt(td) === '-' ? '0,00' : jr_fmt(td));
+$('#jurnal_total_kredit').text(jr_fmt(tk) === '-' ? '0,00' : jr_fmt(tk));
+}
+
+$(document).on('change input', '#frm_data select[name="coa[]"], #frm_data textarea[name="deskripsi[]"], #transfer_coa_bank', render_jurnal);
+$(function() {
+render_jurnal();
+});
 
 	$('.divide').divide();
 
@@ -458,6 +681,7 @@ $bukti_pengembalian = (isset($data->bukti_pengembalian) && $data->bukti_pengemba
 			'Kelebihan pengeluaran dibayarkan ke karyawan dari rekening ini. Jurnal bank terbentuk saat approve.' :
 			'Kelebihan kasbon diterima di rekening ini. Jurnal bank terbentuk saat approve.');
 
+		render_jurnal();
 		$(".divide").divide();
 	}
 
