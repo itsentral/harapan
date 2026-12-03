@@ -283,7 +283,7 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 					<tr>
 						<td colspan="5"></td>
 						<td>Total Payment</td>
-						<td class="text-right total_payment_col">
+						<td class="text-right">
 							<?= number_format($total_payment, 2) ?>
 						</td>
 					</tr>
@@ -712,8 +712,7 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		$('.total_pph').val(ttl_pph);
 		$('.total_pph_col').html(number_format(ttl_pph, 2));
 
-		// DPP baris = jumlah - PPN
-		var nilai_payment = (parseFloat(payment_bank) || 0) - nilai_ppn;
+		var nilai_payment = (payment_bank - nilai_pph + nilai_ppn);
 
 		$('.payment_col_' + id).html(number_format(nilai_payment, 2));
 
@@ -759,23 +758,9 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 		$('.total_ppn').val(ttl_ppn);
 		$('.total_ppn_col').html(number_format(ttl_ppn, 2));
 
-		// DPP baris = jumlah - PPN
-		var nilai_payment = (parseFloat(payment_bank) || 0) - nilai_ppn;
+		var nilai_payment = (payment_bank - nilai_pph + nilai_ppn);
 
 		$('.payment_col_' + id).html(number_format(nilai_payment, 2));
-
-		// Total Payment = total jumlah semua dokumen - total PPN
-		var ttl_jumlah = 0;
-		$('[class*="payment_bank_"]').filter('input[type="hidden"]').each(function() {
-			ttl_jumlah += parseFloat($(this).val()) || 0;
-		});
-		var total_payment_baru = ttl_jumlah - ttl_ppn;
-		$('.total_payment').val(total_payment_baru);
-		$('.total_payment_col').html(number_format(total_payment_baru, 2));
-
-		var nilai_payment_bank = $('.input_payment_bank').val();
-		nilai_payment_bank = parseFloat(String(nilai_payment_bank).replace(/,/g, '').trim()) || 0;
-		$('.selisih_col').html(number_format(total_payment_baru - nilai_payment_bank, 2));
 
 		hitung_kontrol();
 		set_jurnal();
