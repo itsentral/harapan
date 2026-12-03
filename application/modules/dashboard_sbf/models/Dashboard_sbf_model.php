@@ -4,12 +4,12 @@ defined('BASEPATH') or exit('No direct script access allowed');
 /**
  * Model Dashboard Penjualan & Piutang.
  *
- * Definisi (disamakan dengan modul lain di aplikasi):
- * - Invoice aktif: is_cancel IS NULL atau is_cancel = 2. Nilai 2 berarti invoice punya Credit Note
- *                 parsial dan penjualannya MASIH ADA (lihat Report_piutang / Report_penjualan_hpp),
- *                 jadi tidak boleh dibuang dari angka penjualan.
- * - Penjualan   : SUM(tr_invoice_sales.grand_total) INCLUDE PPN, filter created_on (tanggal invoice),
- *                 hanya invoice aktif.
+ * Definisi (disamakan dengan modul lain di aplikasi, lihat helpers/penjualan_helper.php):
+ * - Penjualan   : SUM(grand_total - nilai CN) INCLUDE PPN, filter created_on (tanggal invoice).
+ *                 Invoice yang dibuang hanya yang is_cancel = 1 (batal penuh); invoice ber-CN
+ *                 tetap dihitung tetapi nilainya dikurangi Credit Note-nya, sehingga CN penuh
+ *                 otomatis bernilai nol dan CN sebagian menyisakan nilai bersihnya.
+ *                 is_cancel = 2 TIDAK berarti "CN sebagian" - lihat penjualan_helper.php.
  * - Sisa piutang: grand_total - (total_bayar_idr + total_cn_idr + pembulatan_idr) dari
  *                 tr_invoice_payment_detail - CN retur (sama dengan Report_piutang / Report_debt).
  *                 Pembayaran yang dibatalkan (tr_invoice_payment.is_cancel = 'YES') tidak dihitung.
@@ -231,16 +231,22 @@ class Dashboard_sbf_model extends BF_Model
      * ------------------------------------------------------------------ */
 
     /**
-     * Penjualan (include PPN) per bulan dalam rentang [start, endExclusive).
+     * Penjualan bersih (include PPN, sesudah dikurangi Credit Note) per bulan
+     * dalam rentang [start, endExclusive).
      * @return array ['YYYY-MM' => float]
      */
     public function get_penjualan_per_bulan($start, $end_exclusive)
     {
+        $this->load->helper('penjualan');
+        $cn = sql_cn_per_invoice();
+
         $sql = "
-            SELECT DATE_FORMAT(created_on, '%Y-%m') AS ym, COALESCE(SUM(grand_total), 0) AS total
-            FROM tr_invoice_sales
-            WHERE created_on >= ? AND created_on < ?
-              AND (is_cancel IS NULL OR is_cancel = 2)
+            SELECT DATE_FORMAT(i.created_on, '%Y-%m') AS ym,
+                   COALESCE(SUM(i.grand_total - IFNULL(cn.nilai_cn, 0)), 0) AS total
+            FROM tr_invoice_sales i
+            LEFT JOIN {$cn} cn ON cn.id_invoice = i.id_invoice
+            WHERE i.created_on >= ? AND i.created_on < ?
+              AND " . sql_invoice_bukan_batal('i') . "
             GROUP BY ym
         ";
         $map = [];
@@ -319,11 +325,16 @@ class Dashboard_sbf_model extends BF_Model
         $start = sprintf('%04d-%02d-01', (int) $tahun, (int) $bulan_no);
         $end   = date('Y-m-d', strtotime($start . ' +1 month'));
 
+        $this->load->helper('penjualan');
+        $cn = sql_cn_per_produk();
+
         $sql = "
             SELECT COALESCE(n2.nama, 'Tanpa Kategori') AS kategori,
-                   COALESCE(SUM(dt.subtotal), 0) AS total
+                   COALESCE(SUM(dt.subtotal - IFNULL(cn.nilai_cn, 0)), 0) AS total
             FROM tr_invoice_sales_detail dt
             INNER JOIN tr_invoice_sales i ON i.id_invoice = dt.id_invoice
+            LEFT JOIN {$cn} cn
+                ON cn.id_invoice = dt.id_invoice AND cn.id_produk = dt.id_produk
             LEFT JOIN new_inventory_4 n4 ON n4.code_lv4 = dt.id_produk
             LEFT JOIN (
                 SELECT code_lv2, MAX(nama) AS nama
@@ -331,7 +342,7 @@ class Dashboard_sbf_model extends BF_Model
                 GROUP BY code_lv2
             ) n2 ON n2.code_lv2 = n4.code_lv2
             WHERE i.created_on >= ? AND i.created_on < ?
-              AND (i.is_cancel IS NULL OR i.is_cancel = 2)
+              AND " . sql_invoice_bukan_batal('i') . "
             GROUP BY kategori
             HAVING total > 0
             ORDER BY total DESC
@@ -375,14 +386,19 @@ class Dashboard_sbf_model extends BF_Model
             }
         }
 
+        $this->load->helper('penjualan');
+        $cn = sql_cn_per_invoice();
+
         $sql = "
-            SELECT c.id_karyawan, e.nm_karyawan, SUM(i.grand_total) AS realisasi
+            SELECT c.id_karyawan, e.nm_karyawan,
+                   SUM(i.grand_total - IFNULL(cn.nilai_cn, 0)) AS realisasi
             FROM tr_invoice_sales i
             INNER JOIN master_customers c ON c.id_customer = i.id_customer
             INNER JOIN employee e ON e.id = c.id_karyawan
+            LEFT JOIN {$cn} cn ON cn.id_invoice = i.id_invoice
             WHERE YEAR(i.created_on) = ?
               AND MONTH(i.created_on) = ?
-              AND (i.is_cancel IS NULL OR i.is_cancel = 2)
+              AND " . sql_invoice_bukan_batal('i') . "
               AND c.id_karyawan > 0
               AND e.deleted_date IS NULL
             GROUP BY c.id_karyawan, e.nm_karyawan
