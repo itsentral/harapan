@@ -38,7 +38,7 @@
         padding: 12px 12px 10px 15px;
         position: relative;
         margin-bottom: 15px;
-        min-height: 98px;
+        min-height: 112px;
     }
 
     .sbf-dash .kpi::before {
@@ -91,6 +91,13 @@
 
     .sbf-dash .kpi .sub.down {
         color: var(--red);
+    }
+
+    /* Baris kedua: rincian angka pembentuk KPI */
+    .sbf-dash .kpi .sub+.sub {
+        margin-top: 2px;
+        font-size: 11px;
+        color: var(--muted);
     }
 
     /* Panel */
@@ -357,10 +364,11 @@
             </div>
         </div>
         <div class="col-md-2 col-sm-4 col-xs-6">
-            <div class="kpi good" id="kpi-cr-box">
+            <div class="kpi" id="kpi-cr-box">
                 <div class="label">Collection Rate</div>
                 <div class="value mono" id="kpi-cr">-</div>
                 <div class="sub" id="kpi-cr-sub">&nbsp;</div>
+                <div class="sub" id="kpi-cr-sub2">&nbsp;</div>
             </div>
         </div>
     </div>
@@ -433,10 +441,12 @@
                 </div>
                 <div class="box-body">
                     <ul class="def-list">
-                        <li>Penjualan dihitung dari <b>tanggal kirim</b> invoice, <b>sudah termasuk PPN</b>, tanpa invoice yang dibatalkan.</li>
-                        <li>Tertagih = pembayaran yang diterima pada bulan tersebut. Collection rate = tertagih bulan ini / penjualan bulan ini, sehingga bisa melebihi 100% bila ada pelunasan invoice bulan lalu.</li>
+                        <li>Penjualan dihitung dari <b>tanggal kirim</b> invoice, <b>sudah termasuk PPN</b>, tanpa invoice yang dibatalkan. Invoice yang hanya kena <b>Credit Note parsial</b> tetap dihitung sebagai penjualan, sama seperti Report Piutang dan Report Penjualan HPP.</li>
+                        <li><b>Tertagih</b> = seluruh pelunasan yang tercatat pada bulan tersebut (pembayaran + CN + pembulatan), berdasarkan tanggal pembayaran. Angkanya mencakup pelunasan invoice bulan berjalan <i>maupun</i> tagihan bulan-bulan sebelumnya; rinciannya muncul saat kursor diarahkan ke kartu Collection Rate.</li>
+                        <li><b>Collection rate</b> = tertagih bulan ini / (<b>piutang awal bulan</b> + penjualan bulan ini). Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan itu, jadi pembilang dan penyebut berada di basis yang sama dan rasionya wajar di bawah 100%. Perbandingannya memakai selisih <b>poin persentase</b> terhadap bulan lalu. Pada bulan yang masih berjalan rasionya belum sebanding dengan bulan penuh, sehingga kartunya sengaja tidak diberi warna penilaian.</li>
+                        <li>Angka-angka bulanan selalu memenuhi: <b>piutang awal + penjualan &minus; tertagih &minus; CN retur = piutang akhir</b>. CN retur (retur barang yang disetujui) memang mengurangi piutang tetapi bukan hasil penagihan, sehingga tidak dihitung sebagai tertagih. Identitas ini bisa dipakai untuk mengecek kewajaran angka.</li>
                         <li>Piutang dan aging adalah posisi <b>per hari ini</b> (tidak ikut filter bulan). Umur dihitung dari hari lewat jatuh tempo.</li>
-                        <li>Total piutang dan aging memakai rumus Report Late &amp; Bad Debt per Sales. Jatuh tempo diambil dari invoice; invoice tanpa jatuh tempo dianggap belum jatuh tempo.</li>
+                        <li>Total piutang dan aging memakai rumus Report Late &amp; Bad Debt per Sales, tetapi dihitung <b>company-wide</b>: invoice dari pelanggan yang belum punya sales tetap ikut dihitung dan dilabeli &quot;Tanpa Sales&quot;, supaya tidak ada piutang yang hilang dari total. Jatuh tempo diambil dari invoice; invoice tanpa jatuh tempo dianggap belum jatuh tempo.</li>
                         <li>Kartu dan tabel <b>Late Debt (15-30 hr)</b> dan <b>Bad Debt (&gt;30 hr)</b> memakai rumus yang sama dengan menu Report Late &amp; Bad Debt per Sales.</li>
                         <li>Target sales dari master target penjualan, sama dengan Report Margin Achievement.</li>
                         <li>Kategori produk = Product Category (level 2 inventory). Nilai kategori dihitung dari detail invoice (include PPN, sebelum diskon khusus), jadi totalnya bisa sedikit berbeda dari angka Penjualan di atas. Lima kategori terbesar ditampilkan, sisanya digabung ke "Lainnya".</li>
@@ -540,6 +550,12 @@
             return 'Rp ' + num(n);
         }
 
+        function angka1(n) {
+            return (parseFloat(n) || 0).toLocaleString('id-ID', {
+                maximumFractionDigits: 1
+            });
+        }
+
         var BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
         function tgl(d) {
@@ -586,16 +602,51 @@
             $('#kpi-macet').text(rp(k.macet_total)).attr('title', rp(k.macet_total));
             $('#kpi-macet-sub').addClass('down').text(num(k.macet_invoice) + ' invoice' + (k.macet_invoice > 0 ? ' - perlu tindakan' : ''));
 
+            renderCollectionRate(k);
+        }
+
+        /*
+         * Collection rate = tertagih / (piutang awal bulan + penjualan bulan ini).
+         * Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan itu,
+         * jadi angkanya wajar di bawah 100% dan bisa dibandingkan antar bulan.
+         */
+        function renderCollectionRate(k) {
+            var $box = $('#kpi-cr-box').removeClass('good warn bad');
+            var $sub = $('#kpi-cr-sub').removeClass('up down');
+
             if (k.collection_rate === null) {
                 $('#kpi-cr').text('-');
-                $('#kpi-cr-sub').text('Belum ada penjualan');
-            } else {
-                $('#kpi-cr').text(k.collection_rate.toLocaleString('id-ID', {
-                    maximumFractionDigits: 1
-                }) + '%');
-                $('#kpi-cr-sub').text('Tertagih ' + rp(k.tertagih));
-                $('#kpi-cr-box').removeClass('good warn bad').addClass(k.collection_rate >= 90 ? 'good' : (k.collection_rate >= 70 ? 'warn' : 'bad'));
+                $sub.text('Belum ada tagihan pada periode ini');
+                $('#kpi-cr-sub2').html('&nbsp;');
+                $box.removeAttr('title');
+                return;
             }
+
+            $('#kpi-cr').text(angka1(k.collection_rate) + '%');
+
+            if (k.periode_berjalan) {
+                // Bulan belum selesai, belum sebanding dengan bulan penuh - jangan diberi warna nilai.
+                $sub.text('Periode berjalan, hari ' + k.hari_berjalan + ' dari ' + k.hari_total);
+            } else if (k.collection_rate_prev === null) {
+                $sub.text('Tidak ada pembanding bulan lalu');
+            } else {
+                var pp = k.collection_rate - k.collection_rate_prev;
+                var naik = pp >= 0;
+                $sub.addClass(naik ? 'up' : 'down')
+                    .text((naik ? '▲ ' : '▼ ') + angka1(Math.abs(pp)) + ' poin vs bulan lalu');
+                $box.addClass(naik ? 'good' : (pp >= -5 ? 'warn' : 'bad'));
+            }
+
+            $('#kpi-cr-sub2').text('Tertagih ' + rpShort(k.tertagih) + ' dari ' + rpShort(k.cr_basis));
+
+            $box.attr('title', [
+                'Tertagih ' + rp(k.tertagih),
+                '    invoice bulan ini      : ' + rp(k.tertagih_kohort),
+                '    tagihan bulan sebelumnya: ' + rp(k.tertagih_lama),
+                'Basis tagihan ' + rp(k.cr_basis),
+                '    piutang awal bulan     : ' + rp(k.piutang_awal),
+                '    penjualan bulan ini    : ' + rp(k.penjualan)
+            ].join('\n'));
         }
 
         function renderTrend(t) {

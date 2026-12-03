@@ -74,6 +74,8 @@ class Dashboard_sbf extends Admin_Controller
         $tertagih  = $m->get_tertagih_per_bulan($start, $end_excl);
         $orders    = $m->get_order_per_bulan($start, $end_excl);
 
+        $kosong = ['total' => 0, 'kohort' => 0, 'tunggakan' => 0];
+
         $labels = [];
         $trend_penjualan = [];
         $trend_tertagih  = [];
@@ -82,14 +84,34 @@ class Dashboard_sbf extends Admin_Controller
             $key      = $d->format('Y-m');
             $labels[] = $this->nama_bulan[(int) $d->format('n')] . ' ' . $d->format('y');
             $trend_penjualan[] = $penjualan[$key] ?? 0;
-            $trend_tertagih[]  = $tertagih[$key] ?? 0;
+            $trend_tertagih[]  = ($tertagih[$key] ?? $kosong)['total'];
         }
 
         $jual_now   = $penjualan[$key_sel] ?? 0;
         $jual_prev  = $penjualan[$key_prev] ?? 0;
         $order_now  = $orders[$key_sel] ?? 0;
         $order_prev = $orders[$key_prev] ?? 0;
-        $tagih_now  = $tertagih[$key_sel] ?? 0;
+        $tagih_now  = $tertagih[$key_sel] ?? $kosong;
+        $tagih_prev = $tertagih[$key_prev] ?? $kosong;
+
+        // Collection rate = tertagih bulan itu / (piutang awal bulan + penjualan bulan itu).
+        // Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan tersebut,
+        // sehingga pembilang dan penyebut berada di basis yang sama.
+        $awal_sel  = (clone $sel)->modify('-1 day')->format('Y-m-d');
+        $prev_sel  = (clone $sel)->modify('first day of previous month');
+        $awal_prev = (clone $prev_sel)->modify('-1 day')->format('Y-m-d');
+
+        $piutang_awal      = $m->get_piutang_posisi($awal_sel);
+        $piutang_awal_prev = $m->get_piutang_posisi($awal_prev);
+
+        $basis      = $piutang_awal + $jual_now;
+        $basis_prev = $piutang_awal_prev + $jual_prev;
+
+        $cr      = $basis > 0 ? round($tagih_now['total'] / $basis * 100, 1) : null;
+        $cr_prev = $basis_prev > 0 ? round($tagih_prev['total'] / $basis_prev * 100, 1) : null;
+
+        // Bulan berjalan belum selesai, jadi rasionya tidak sebanding dengan bulan penuh.
+        $berjalan = ($tahun === (int) date('Y') && $bulan === (int) date('n'));
 
         $piutang = $m->get_piutang_summary($today, 10);
 
@@ -102,8 +124,16 @@ class Dashboard_sbf extends Admin_Controller
                 'penjualan_prev'   => $jual_prev,
                 'order'            => $order_now,
                 'order_prev'       => $order_prev,
-                'tertagih'         => $tagih_now,
-                'collection_rate'  => $jual_now > 0 ? round($tagih_now / $jual_now * 100, 1) : null,
+                'tertagih'         => $tagih_now['total'],
+                'tertagih_kohort'  => $tagih_now['kohort'],
+                'tertagih_lama'    => $tagih_now['tunggakan'],
+                'piutang_awal'     => $piutang_awal,
+                'cr_basis'         => $basis,
+                'collection_rate'  => $cr,
+                'collection_rate_prev' => $cr_prev,
+                'periode_berjalan' => $berjalan,
+                'hari_berjalan'    => $berjalan ? (int) date('j') : null,
+                'hari_total'       => (int) $sel->format('t'),
                 'total_piutang'    => $piutang['total_piutang'],
                 'total_invoice'    => $piutang['total_invoice'],
                 'jt_total'         => $piutang['jt_total'],

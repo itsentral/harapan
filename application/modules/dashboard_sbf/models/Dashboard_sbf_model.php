@@ -5,18 +5,34 @@ defined('BASEPATH') or exit('No direct script access allowed');
  * Model Dashboard Penjualan & Piutang.
  *
  * Definisi (disamakan dengan modul lain di aplikasi):
+ * - Invoice aktif: is_cancel IS NULL atau is_cancel = 2. Nilai 2 berarti invoice punya Credit Note
+ *                 parsial dan penjualannya MASIH ADA (lihat Report_piutang / Report_penjualan_hpp),
+ *                 jadi tidak boleh dibuang dari angka penjualan.
  * - Penjualan   : SUM(tr_invoice_sales.grand_total) INCLUDE PPN, filter created_on (tanggal invoice),
- *                 invoice aktif = IFNULL(is_cancel,0) = 0 (sama dengan Report_margin_achievement).
+ *                 hanya invoice aktif.
  * - Sisa piutang: grand_total - (total_bayar_idr + total_cn_idr + pembulatan_idr) dari
- *                 tr_invoice_payment_detail (sama dengan Report_piutang / Report_piutang_aging).
+ *                 tr_invoice_payment_detail - CN retur (sama dengan Report_piutang / Report_debt).
  *                 Pembayaran yang dibatalkan (tr_invoice_payment.is_cancel = 'YES') tidak dihitung.
  * - Jatuh tempo : tr_invoice_sales.jatuh_tempo. Jika NULL: tanggal kirim (atau tanggal invoice)
  *                 + TOP hari dari sales_order.payment_term -> list_help.data1.
  * - Umur        : hari lewat jatuh tempo (hari ini - jatuh tempo), dipakai untuk chart aging.
  * - Late Debt   : umur 15-30 hari, Bad Debt: umur > 30 hari. Kartu & tabel "Jatuh Tempo"/"Macet"
  *                 memakai rumus Report_debt (lihat get_open_invoices).
- * - Tertagih    : SUM(total_bayar_idr) berdasarkan tgl_pembayaran pada bulan tersebut.
- * - Collection rate: tertagih bulan terpilih / penjualan bulan terpilih.
+ * - Tertagih    : SUM(total_bayar_idr + total_cn_idr + pembulatan_idr) berdasarkan tgl_pembayaran
+ *                 pada bulan tersebut, yaitu seluruh komponen yang mengurangi piutang lewat
+ *                 dokumen pembayaran. Dipecah jadi pelunasan invoice bulan itu sendiri dan
+ *                 pelunasan tagihan bulan sebelumnya.
+ * - Collection rate: tertagih bulan terpilih / (piutang awal bulan + penjualan bulan terpilih),
+ *                 yaitu berapa persen dari total tagihan yang tersedia untuk ditagih pada bulan itu
+ *                 yang benar-benar tertagih. Penyebut memakai basis yang sama dengan pembilang,
+ *                 sehingga rasionya wajar berada di bawah 100% dan bisa dibandingkan antar bulan.
+ *                 Rumus lama (tertagih / penjualan bulan itu) membandingkan dua kohort berbeda:
+ *                 kas masuk lintas periode dibagi penjualan satu bulan, sehingga bisa tembus 278%
+ *                 pada bulan berjalan yang penjualannya baru beberapa hari.
+ *
+ * Identitas yang selalu berlaku (dipakai untuk verifikasi angka):
+ *   piutang awal bulan + penjualan bulan - tertagih bulan - CN retur bulan = piutang akhir bulan
+ * CN retur mengurangi piutang tetapi bukan hasil penagihan, jadi tidak masuk "tertagih".
  */
 class Dashboard_sbf_model extends BF_Model
 {
@@ -34,27 +50,34 @@ class Dashboard_sbf_model extends BF_Model
      * ------------------------------------------------------------------ */
 
     /**
-     * Semua invoice yang masih punya sisa piutang beserta hari lewat jatuh tempo.
+     * Semua invoice yang masih punya sisa piutang per tanggal tertentu (inklusif),
+     * beserta hari lewat jatuh tempo pada tanggal itu.
      * Rumus disamakan dengan modul Report_debt (Report Late & Bad Debt per Sales):
-     * - umur = hari ini - tr_invoice_sales.jatuh_tempo (tanpa jatuh tempo = belum jatuh tempo)
+     * - umur = tanggal posisi - tr_invoice_sales.jatuh_tempo (tanpa jatuh tempo = belum jatuh tempo)
      * - sisa = grand_total - bayar - CN - pembulatan - CN retur (tr_retur jenis 2 status 2), min 0
      * - invoice aktif = is_cancel NULL atau 2
-     * - hanya invoice milik customer yang punya sales (join employee)
+     *
+     * Join ke customer/sales sengaja LEFT: invoice dari customer yang belum punya sales
+     * tetap harus masuk hitungan piutang perusahaan. Report_debt memakai INNER JOIN karena
+     * laporannya memang dipecah per sales; di dashboard ini angkanya company-wide.
      */
-    public function get_open_invoices($today)
+    public function get_open_invoices($tanggal)
     {
+        // Batas eksklusif = hari berikutnya, supaya tanggal yang punya komponen jam ikut terhitung.
+        $batas = date('Y-m-d', strtotime($tanggal . ' +1 day'));
+
         $sql = "
             SELECT
                 a.id_invoice,
                 a.id_customer,
                 a.nm_customer,
                 a.jatuh_tempo,
-                e.nm_karyawan,
+                COALESCE(e.nm_karyawan, 'Tanpa Sales') AS nm_karyawan,
                 bayar.tgl_terakhir_bayar,
                 GREATEST(a.grand_total - COALESCE(bayar.total_bayar, 0) - COALESCE(bayar.total_cn, 0) - COALESCE(bayar.total_pembulatan, 0) - COALESCE(cn.total_cn_retur, 0), 0) AS sisa_piutang
             FROM tr_invoice_sales a
-            INNER JOIN master_customers b ON a.id_customer = b.id_customer
-            INNER JOIN employee e ON b.id_karyawan = e.id
+            LEFT JOIN master_customers b ON a.id_customer = b.id_customer
+            LEFT JOIN employee e ON b.id_karyawan = e.id
             LEFT JOIN (
                 SELECT pd.no_invoice,
                        SUM(pd.total_bayar_idr) AS total_bayar,
@@ -63,33 +86,49 @@ class Dashboard_sbf_model extends BF_Model
                        MAX(p.tgl_pembayaran) AS tgl_terakhir_bayar
                 FROM tr_invoice_payment_detail pd
                 INNER JOIN tr_invoice_payment p ON p.kd_pembayaran = pd.kd_pembayaran
-                WHERE p.tgl_pembayaran <= ?
+                WHERE p.tgl_pembayaran < ?
+                  AND (p.is_cancel IS NULL OR p.is_cancel != 'YES')
                 GROUP BY pd.no_invoice
             ) bayar ON bayar.no_invoice = a.id_invoice
             LEFT JOIN (
                 SELECT id_invoice, SUM(total_harga) AS total_cn_retur
                 FROM tr_retur
-                WHERE jenis_retur = 2 AND status = 2 AND tgl_retur <= ?
+                WHERE jenis_retur = 2 AND status = 2 AND tgl_retur < ?
                 GROUP BY id_invoice
             ) cn ON cn.id_invoice = a.id_invoice
-            WHERE a.created_on <= ?
+            WHERE a.created_on < ?
               AND (a.is_cancel IS NULL OR a.is_cancel = 2)
             HAVING sisa_piutang > 0
         ";
 
-        $rows = $this->db->query($sql, [$today, $today, $today . ' 23:59:59'])->result_array();
+        $rows = $this->db->query($sql, [$batas, $batas, $batas])->result_array();
 
-        $today_ts = strtotime($today);
+        $posisi_ts = strtotime($tanggal);
         foreach ($rows as &$r) {
             $r['sisa_piutang'] = (float) $r['sisa_piutang'];
             $r['hari_telat']   = 0;
             if (!empty($r['jatuh_tempo']) && strtotime($r['jatuh_tempo']) !== false) {
-                $r['hari_telat'] = (int) floor(($today_ts - strtotime($r['jatuh_tempo'])) / 86400);
+                $r['hari_telat'] = (int) floor(($posisi_ts - strtotime($r['jatuh_tempo'])) / 86400);
             }
         }
         unset($r);
 
         return $rows;
+    }
+
+    /**
+     * Total sisa piutang per tanggal tertentu (inklusif).
+     * Sengaja memakai get_open_invoices supaya rumus sisa piutang hanya ada di satu tempat:
+     * piutang awal bulan yang jadi penyebut collection rate dijamin konsisten dengan
+     * kartu Total Piutang.
+     */
+    public function get_piutang_posisi($tanggal)
+    {
+        $total = 0;
+        foreach ($this->get_open_invoices($tanggal) as $r) {
+            $total += $r['sisa_piutang'];
+        }
+        return $total;
     }
 
     /**
@@ -201,7 +240,7 @@ class Dashboard_sbf_model extends BF_Model
             SELECT DATE_FORMAT(created_on, '%Y-%m') AS ym, COALESCE(SUM(grand_total), 0) AS total
             FROM tr_invoice_sales
             WHERE created_on >= ? AND created_on < ?
-              AND IFNULL(is_cancel, 0) = 0
+              AND (is_cancel IS NULL OR is_cancel = 2)
             GROUP BY ym
         ";
         $map = [];
@@ -212,22 +251,38 @@ class Dashboard_sbf_model extends BF_Model
     }
 
     /**
-     * Penerimaan pembayaran (total_bayar_idr) per bulan dalam rentang [start, endExclusive).
-     * @return array ['YYYY-MM' => float]
+     * Penerimaan per bulan dalam rentang [start, endExclusive).
+     * Nilainya memakai seluruh komponen pelunasan pada dokumen pembayaran
+     * (bayar + CN + pembulatan) agar sebanding dengan rumus sisa piutang.
+     * Setiap bulan dipecah: pelunasan invoice bulan itu sendiri vs tagihan bulan sebelumnya.
+     *
+     * @return array ['YYYY-MM' => ['total' => float, 'kohort' => float, 'tunggakan' => float]]
      */
     public function get_tertagih_per_bulan($start, $end_exclusive)
     {
         $sql = "
-            SELECT DATE_FORMAT(p.tgl_pembayaran, '%Y-%m') AS ym, COALESCE(SUM(d.total_bayar_idr), 0) AS total
+            SELECT DATE_FORMAT(p.tgl_pembayaran, '%Y-%m') AS ym,
+                   COALESCE(SUM(d.total_bayar_idr + d.total_cn_idr + d.pembulatan_idr), 0) AS total,
+                   COALESCE(SUM(
+                       CASE WHEN DATE_FORMAT(i.created_on, '%Y-%m') = DATE_FORMAT(p.tgl_pembayaran, '%Y-%m')
+                            THEN d.total_bayar_idr + d.total_cn_idr + d.pembulatan_idr ELSE 0 END
+                   ), 0) AS kohort
             FROM tr_invoice_payment_detail d
             INNER JOIN tr_invoice_payment p ON p.kd_pembayaran = d.kd_pembayaran
+            LEFT JOIN tr_invoice_sales i ON i.id_invoice = d.no_invoice
             WHERE p.tgl_pembayaran >= ? AND p.tgl_pembayaran < ?
               AND (p.is_cancel IS NULL OR p.is_cancel != 'YES')
             GROUP BY ym
         ";
         $map = [];
         foreach ($this->db->query($sql, [$start, $end_exclusive])->result_array() as $r) {
-            $map[$r['ym']] = (float) $r['total'];
+            $total  = (float) $r['total'];
+            $kohort = (float) $r['kohort'];
+            $map[$r['ym']] = [
+                'total'     => $total,
+                'kohort'    => $kohort,
+                'tunggakan' => $total - $kohort,
+            ];
         }
         return $map;
     }
@@ -276,7 +331,7 @@ class Dashboard_sbf_model extends BF_Model
                 GROUP BY code_lv2
             ) n2 ON n2.code_lv2 = n4.code_lv2
             WHERE i.created_on >= ? AND i.created_on < ?
-              AND IFNULL(i.is_cancel, 0) = 0
+              AND (i.is_cancel IS NULL OR i.is_cancel = 2)
             GROUP BY kategori
             HAVING total > 0
             ORDER BY total DESC
@@ -327,7 +382,7 @@ class Dashboard_sbf_model extends BF_Model
             INNER JOIN employee e ON e.id = c.id_karyawan
             WHERE YEAR(i.created_on) = ?
               AND MONTH(i.created_on) = ?
-              AND IFNULL(i.is_cancel, 0) = 0
+              AND (i.is_cancel IS NULL OR i.is_cancel = 2)
               AND c.id_karyawan > 0
               AND e.deleted_date IS NULL
             GROUP BY c.id_karyawan, e.nm_karyawan
