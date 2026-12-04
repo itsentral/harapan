@@ -265,10 +265,16 @@ foreach ($results['result_payment'] as $item) {
 						echo '<input type="text" class="form-control form-control-sm" name="dt[' . $no . '][nilai_pph]" data-id="' . $item->id . '" value="' . number_format($item->total_pph, 2) . '" readonly>';
 						echo '</td>';
 						echo '<td class="text-right"><input type="hidden" name="dt[' . $no . '][nilai_ppn]" class="nilai_ppn_' . $item->id . '" value="' . $nilai_ppn . '">' . number_format($nilai_ppn, 2) . '</td>';
-						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_pph + $nilai_ppn, 2) . '</td>';
+						// Jalur PO (Pembayaran PR): Request Payment sudah termasuk PPN, jadi PPN tidak ditambahkan.
+						// Jalur Non PR: Payment = Request - PPh + PPN.
+						$get_exp_row = $this->db->select('exp_inv_po')->get_where('tr_expense', ['no_doc' => $item->no_doc])->row();
+						$is_po_row = (!empty($get_exp_row) && (int) $get_exp_row->exp_inv_po === 1);
+						$ppn_dipakai = $is_po_row ? 0 : $nilai_ppn;
+
+						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_pph + $ppn_dipakai, 2) . '</td>';
 						echo '</tr>';
 
-						$total_payment += ($item->jumlah - $nilai_pph + $nilai_ppn);
+						$total_payment += ($item->jumlah - $nilai_pph + $ppn_dipakai);
 						$total_ppn += ($nilai_ppn);
 						$total_payment_bank += ($item->jumlah);
 						$total_pph += ($item->total_pph);
@@ -313,7 +319,12 @@ foreach ($results['result_payment'] as $item) {
 					<tr>
 						<td colspan="5"></td>
 						<td>Kontrol</td>
-						<td class="text-right kontrol_col"><?= number_format($results['result_header']->payment_bank - $total_payment, 2) ?></td>
+						<?php
+						// Ditanggung penerima (form Non PR): Payment Bank = total payment - payment bank charge
+						$potong_admin_penerima = (isset($results['result_header']->admin_ditanggung) && $results['result_header']->admin_ditanggung === 'penerima')
+							? (float) $results['result_header']->payment_bank_charge : 0;
+						?>
+						<td class="text-right kontrol_col"><?= number_format($results['result_header']->payment_bank - ($total_payment - $potong_admin_penerima), 2) ?></td>
 					</tr>
 				</tbody>
 			</table>

@@ -292,6 +292,53 @@ class Pembayaran_material_model extends BF_Model
 		return $row;
 	}
 
+	/**
+	 * Tentukan jalur payment dari dokumen yang dipilih (payment_approve.id).
+	 * - 'po'       : semua dokumen jalur PO / Pembayaran PR (tr_expense.exp_inv_po = 1).
+	 *                Request Payment sudah termasuk PPN dan PPN sudah terjurnal saat receive invoice.
+	 * - 'non_po'   : semua dokumen jalur Non PR (form baru: PPN ditambahkan dan dijurnal saat payment).
+	 * - 'campuran' : gabungan keduanya (tidak diizinkan).
+	 * - ''         : tidak ada dokumen.
+	 * Kriteria sama dengan filter daftar request payment (jenis 1 = PR / jenis 2 = Non PR).
+	 */
+	public function get_jalur_payment($ids)
+	{
+		if (!is_array($ids)) {
+			$ids = explode(',', (string) $ids);
+		}
+		$ids = array_values(array_filter(array_map('trim', $ids), 'strlen'));
+		if (empty($ids)) {
+			return '';
+		}
+
+		$this->db->select('a.id, b.exp_inv_po');
+		$this->db->from('payment_approve a');
+		$this->db->join('tr_expense b', 'b.no_doc = a.no_doc', 'left');
+		$this->db->where_in('a.id', $ids);
+		$get_rows = $this->db->get()->result();
+
+		$count_po     = 0;
+		$count_non_po = 0;
+		foreach ($get_rows as $row) {
+			if (isset($row->exp_inv_po) && (int) $row->exp_inv_po === 1) {
+				$count_po++;
+			} else {
+				$count_non_po++;
+			}
+		}
+
+		if ($count_po > 0 && $count_non_po > 0) {
+			return 'campuran';
+		}
+		if ($count_po > 0) {
+			return 'po';
+		}
+		if ($count_non_po > 0) {
+			return 'non_po';
+		}
+		return '';
+	}
+
 	public function set_jurnal()
 	{
 		$post = $this->input->post();
@@ -312,7 +359,19 @@ class Pembayaran_material_model extends BF_Model
 
 		$bank_main_credit = (float) str_replace(',', '', ($post['payment_bank'] ?? '0'));
 		$admin_credit     = (float) str_replace(',', '', ($post['payment_bank_charge'] ?? '0'));
-		$admin_debit      = (float) str_replace(',', '', ($post['bank_charge'] ?? '0'));
+
+		// Admin bank:
+		// - penerima   : biaya admin ditanggung penerima -> hanya Kredit bank (admin_credit), tanpa Debit biaya admin
+		// - perusahaan : biaya admin ditanggung perusahaan -> Debit biaya admin + Kredit bank, nilainya sama (admin_credit)
+		$admin_ditanggung = ($post['admin_ditanggung'] ?? 'perusahaan');
+		$admin_debit      = ($admin_ditanggung === 'penerima') ? 0 : $admin_credit;
+
+		// Jalur PO (Pembayaran PR) memakai form lama: debit biaya admin dari field Bank Charge,
+		// PPN tidak dijurnal di sini (sudah terjurnal saat receive invoice), PPh dikelompokkan per jenis.
+		$is_jalur_po = ($this->get_jalur_payment($id_payment) === 'po');
+		if ($is_jalur_po) {
+			$admin_debit = (float) str_replace(',', '', ($post['bank_charge'] ?? '0'));
+		}
 
 		// BANK (ambil sekali)
 		$this->accounting->select('a.no_perkiraan as no_coa, a.nama as nm_coa');
@@ -405,7 +464,8 @@ class Pembayaran_material_model extends BF_Model
 		};
 
 		$total_ppn_jurnal = 0;
-		$pph_by_tipe      = []; // tipe_pph => nilai
+		$ppn_rows         = []; // per item: [no_doc, nilai]
+		$pph_rows         = []; // per item: [no_doc, tipe_pph, nilai]
 
 		foreach ($get_payment as $item_payment) :
 
@@ -415,8 +475,11 @@ class Pembayaran_material_model extends BF_Model
 				$pj          = $map_pajak[$item_payment->id];
 				$ppn_pending = max(0, $pj['nilai_ppn']);
 				$total_ppn_jurnal += $ppn_pending;
+				if ($ppn_pending > 0 && !$is_jalur_po) {
+					$ppn_rows[] = ['no_doc' => $item_payment->no_doc, 'nilai' => $ppn_pending];
+				}
 				if ($pj['nilai_pph'] > 0 && !empty($pj['tipe_pph'])) {
-					$pph_by_tipe[$pj['tipe_pph']] = ($pph_by_tipe[$pj['tipe_pph']] ?? 0) + $pj['nilai_pph'];
+					$pph_rows[] = ['no_doc' => $item_payment->no_doc, 'tipe_pph' => $pj['tipe_pph'], 'nilai' => $pj['nilai_pph']];
 				}
 			}
 
@@ -777,16 +840,29 @@ class Pembayaran_material_model extends BF_Model
 			}
 		}
 
-		if ($total_ppn_jurnal > 0) {
-			$addRow($coa_ppn, $map_nm_pajak[$coa_ppn] ?? 'PPN', 'PPN', $total_ppn_jurnal, 0);
+		// Jurnal PPN dan PPh dibuat per item (per dokumen), tidak dijumlahkan
+		foreach ($ppn_rows as $row_ppn) {
+			$addRow($coa_ppn, $map_nm_pajak[$coa_ppn] ?? 'PPN', 'PPN : ' . $row_ppn['no_doc'], $row_ppn['nilai'], 0);
 		}
 
-		foreach ($pph_by_tipe as $tipe_pph => $nilai_pph) {
-			if (!isset($coa_pph_map[$tipe_pph])) {
+		// Jalur PO: PPh dikelompokkan per jenis (tanpa nomor dokumen), seperti sebelumnya
+		if ($is_jalur_po) {
+			$pph_group = [];
+			foreach ($pph_rows as $row_pph) {
+				$pph_group[$row_pph['tipe_pph']] = ($pph_group[$row_pph['tipe_pph']] ?? 0) + $row_pph['nilai'];
+			}
+			$pph_rows = [];
+			foreach ($pph_group as $tipe_pph_group => $nilai_pph_group) {
+				$pph_rows[] = ['no_doc' => '', 'tipe_pph' => $tipe_pph_group, 'nilai' => $nilai_pph_group];
+			}
+		}
+
+		foreach ($pph_rows as $row_pph) {
+			if (!isset($coa_pph_map[$row_pph['tipe_pph']])) {
 				continue;
 			}
-			$coa_p = $coa_pph_map[$tipe_pph];
-			$addRow($coa_p, $map_nm_pajak[$coa_p] ?? $ket_pph_map[$tipe_pph], $ket_pph_map[$tipe_pph], 0, $nilai_pph);
+			$coa_p = $coa_pph_map[$row_pph['tipe_pph']];
+			$addRow($coa_p, $map_nm_pajak[$coa_p] ?? $ket_pph_map[$row_pph['tipe_pph']], $ket_pph_map[$row_pph['tipe_pph']] . ($row_pph['no_doc'] !== '' ? ' : ' . $row_pph['no_doc'] : ''), 0, $row_pph['nilai']);
 		}
 
 		// =========================

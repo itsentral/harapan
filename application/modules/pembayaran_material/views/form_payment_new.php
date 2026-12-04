@@ -110,6 +110,17 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 					<td width="25%">
 						<input type="text" name="kurs_payment" id="" class="form-control form-control-sm text-right auto_num">
 					</td>
+					<td width="15%" style="">Admin Bank</td>
+					<td width="5%" class="text-center">:</td>
+					<td width="25%">
+						<select name="admin_ditanggung" class="form-control form-control-sm admin_ditanggung">
+							<option value="perusahaan" selected>Ditanggung Perusahaan</option>
+							<option value="penerima">Ditanggung Penerima</option>
+						</select>
+					</td>
+				</tr>
+				<tr>
+					<td width="15%" colspan="3"></td>
 					<td width="15%" style="">Payment Bank Charge</td>
 					<td width="5%" class="text-center">:</td>
 					<td width="25%">
@@ -127,7 +138,7 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 						<th class="text-center">Request Payment</th>
 						<th class="text-center" colspan="2">PPH</th>
 						<th class="text-center">PPN</th>
-						<th class="text-center">DPP</th>
+						<th class="text-center">Payment</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -265,51 +276,52 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 						echo '<td class="text-right">';
 						echo '<input type="text" name="dt[' . $no . '][nilai_ppn]" class="form-control form-control-sm text-right auto_num change_nilai_ppn nilai_ppn nilai_ppn_' . $item->id . '" data-id="' . $item->id . '" value="' . $nilai_ppn . '" ' . $lock_tax_input . '>';
 						echo '</td>';
-						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_ppn, 2) . '</td>';
+						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah + $nilai_ppn, 2) . '</td>';
 						echo '</tr>';
 
-						$total_payment += ($item->jumlah - $nilai_ppn);
+						// Grand total = Request Payment - PPh + PPN (PPh belum diisi saat load)
+						$total_payment += ($item->jumlah + $nilai_ppn);
 						$total_ppn += ($nilai_ppn);
 						$total_payment_bank += ($item->jumlah);
-						$ttl_bank_charge += ($item->admin_bank);
 
 						$no++;
 					}
 
-					$kontrol = (0 - $total_payment - $total_ppn + 0 - $ttl_bank_charge);
+					// Default admin "Ditanggung Perusahaan": Bank Charge (bawah) = 0 dan terkunci.
+					$ttl_bank_charge = 0;
+					$grand_total = $total_payment;
+					$total_payment = $grand_total - $ttl_bank_charge; // Total payment = Grand total - Bank Charge
+					// Payment Bank awal = 0, jadi Kontrol = Payment Bank - Total payment
+					$kontrol = (0 - $total_payment);
 					?>
 				</tbody>
 				<tbody>
 					<tr>
 						<td colspan="5"></td>
-						<td>Total Payment</td>
-						<td class="text-right">
-							<?= number_format($total_payment, 2) ?>
+						<td>Grand Total</td>
+						<td class="text-right grand_total_col">
+							<?= number_format($grand_total, 2) ?>
 						</td>
 					</tr>
-					<tr>
+					<tr style="display:none;">
 						<td colspan="5"></td>
 						<td>Selisih</td>
-						<td class="text-right selisih_col"><?= number_format($total_payment - 0, 2) ?></td>
+						<td class="text-right selisih_col">0.00</td>
 					</tr>
 					<tr>
 						<td colspan="5"></td>
 						<td>Bank Charge</td>
 						<td>
-							<input type="text" name="bank_charge" id="" class="form-control form-control-sm text-right auto_num bank_charge" value="<?= $ttl_bank_charge ?>">
+							<!-- Hanya bisa diisi jika Admin Bank "Ditanggung Penerima"; selain itu 0 dan terkunci -->
+							<input type="text" name="bank_charge" id="" class="form-control form-control-sm text-right auto_num bank_charge" value="<?= $ttl_bank_charge ?>" readonly>
 						</td>
 					</tr>
 					<tr>
 						<td colspan="5"></td>
-						<td>PPh</td>
-						<td class="text-right total_pph_col">
-							<?= number_format($total_pph, 2) ?>
+						<td>Total Payment</td>
+						<td class="text-right total_payment_col">
+							<?= number_format($total_payment, 2) ?>
 						</td>
-					</tr>
-					<tr>
-						<td colspan="5"></td>
-						<td>PPn</td>
-						<td class="text-right total_ppn_col"><?= number_format($total_ppn, 2) ?></td>
 					</tr>
 					<tr>
 						<td colspan="5"></td>
@@ -594,23 +606,46 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 	}
 
 	function hitung_kontrol() {
-		var total_payment = $('.total_payment').val();
-		var total_pph = $('.total_pph').val();
-		var total_ppn = $('.total_ppn').val();
-		var total_payment_bank = $('.input_payment_bank').val();
-		var total_payment_bank_charge = $('.input_payment_bank_charge').val();
-		var bank_charge = $('.bank_charge').val();
+		function toNum(v) {
+			return parseFloat(String(v).replace(/,/g, '').trim()) || 0;
+		}
 
-		// bersihin koma + parse, kalau NaN jadikan 0
-		total_payment = parseFloat(String(total_payment).replace(/,/g, '').trim()) || 0;
-		total_pph = parseFloat(String(total_pph).replace(/,/g, '').trim()) || 0;
-		total_ppn = parseFloat(String(total_ppn).replace(/,/g, '').trim()) || 0;
+		// Payment per baris = Request Payment - PPh + PPN. Semua total dihitung ulang dari baris tabel.
+		var grand_total = 0;
+		var total_pph = 0;
+		var total_ppn = 0;
+		$('.nilai_pph').each(function() {
+			var id = $(this).data('id');
+			var jumlah = toNum($('.payment_bank_' + id).val());
+			var pph = toNum($(this).val());
+			var ppn = toNum($('.nilai_ppn_' + id).val());
+			var payment_baris = jumlah - pph + ppn;
 
-		total_payment_bank = parseFloat(String(total_payment_bank).replace(/,/g, '').trim()) || 0;
-		total_payment_bank_charge = parseFloat(String(total_payment_bank_charge).replace(/,/g, '').trim()) || 0;
-		bank_charge = parseFloat(String(bank_charge).replace(/,/g, '').trim()) || 0;
+			$('.payment_col_' + id).html(number_format(payment_baris, 2));
 
-		var kontrol = (total_payment_bank - total_payment - total_ppn + total_pph) - bank_charge + total_payment_bank_charge;
+			grand_total += payment_baris;
+			total_pph += pph;
+			total_ppn += ppn;
+		});
+
+		var total_payment_bank = toNum($('.input_payment_bank').val());
+
+		// Bank Charge (bawah) hanya berlaku jika admin ditanggung penerima
+		var bank_charge = 0;
+		if ($('.admin_ditanggung').val() === 'penerima') {
+			bank_charge = toNum($('.bank_charge').val());
+		}
+
+		// Total payment = Grand total - Bank Charge. Kontrol = Payment Bank - Total payment
+		var total_payment = grand_total - bank_charge;
+
+		$('.grand_total_col').html(number_format(grand_total, 2));
+		$('.total_payment_col').html(number_format(total_payment, 2));
+		$('.total_pph').val(total_pph);
+		$('.total_ppn').val(total_ppn);
+		$('.total_payment').val(total_payment);
+
+		var kontrol = total_payment_bank - total_payment;
 
 		// rounding 2 desimal (biar gak ada -1.49e-8)
 		kontrol = Math.round(kontrol * 100) / 100;
@@ -638,6 +673,7 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 				'payment_bank': payment_bank,
 				'payment_bank_charge': payment_bank_charge,
 				'bank_charge': bank_charge,
+				'admin_ditanggung': $('.admin_ditanggung').val(),
 				'bank': bank
 			}) + '&' + $('#frm-data [name^="dt["]').serialize(),
 			cache: false,
@@ -801,8 +837,22 @@ $nm_supplier = array_values(array_unique($nm_supplier));
 
 		// $('.selisih_col').html(number_format(selisih, 2));
 
-		// Bank Charge bawah otomatis mengikuti Payment Bank Charge atas (masih bisa diubah manual)
-		$('.bank_charge').val($(this).val());
+		// Bank Charge bawah otomatis mengikuti Payment Bank Charge atas hanya jika admin ditanggung penerima
+		// (masih bisa diubah manual). Jika ditanggung perusahaan, nilainya 0 dan terkunci.
+		if ($('.admin_ditanggung').val() === 'penerima') {
+			$('.bank_charge').val($(this).val());
+		}
+
+		hitung_kontrol();
+		set_jurnal();
+	});
+
+	$(document).on('change', '.admin_ditanggung', function() {
+		if ($(this).val() === 'penerima') {
+			$('.bank_charge').prop('readonly', false).val($('.input_payment_bank_charge').val());
+		} else {
+			$('.bank_charge').prop('readonly', true).val(0);
+		}
 
 		hitung_kontrol();
 		set_jurnal();

@@ -424,6 +424,15 @@ class Pembayaran_material extends Admin_Controller
 
 		$id_payment = explode(';', $_GET['id_payment']);
 
+		// Pilih form sesuai jalur: PO (Pembayaran PR) memakai form lama, Non PR memakai form baru.
+		$jalur_payment = $this->Pembayaran_material_model->get_jalur_payment($id_payment);
+		if ($jalur_payment === 'campuran') {
+			echo '<script>alert("Dokumen yang dipilih berisi gabungan Pembayaran PR dan Non PR. Pilih salah satu jenis saja (gunakan tombol Clear pada daftar untuk membatalkan pilihan sebelumnya).");window.location.href = "' . base_url('pembayaran_material/payment_list') . '";</script>';
+			return;
+		}
+		$nama_view_form = ($jalur_payment === 'po') ? 'form_payment_new_po' : 'form_payment_new';
+		$this->template->title(($jalur_payment === 'po') ? 'Form Payment PO' : 'Form Payment Non PO', 'Pembayaran Material');
+
 		$check_transpoty_driver = $this->Pembayaran_material_model->check_transport_payment($id_payment);
 
 		$jurnal_refill_petty_cash = '';
@@ -455,7 +464,7 @@ class Pembayaran_material extends Admin_Controller
 		];
 
 		$this->template->set('results', $data);
-		$this->template->render('form_payment_new');
+		$this->template->render($nama_view_form);
 	}
 
 	public function save_payment_new()
@@ -1712,18 +1721,70 @@ class Pembayaran_material extends Admin_Controller
 		$total_doc = 0;
 		foreach ($rows as $r) $total_doc += (float)$r->jumlah;
 
-		// OPTIONAL: validasi agar user tidak salah input payment_bank
-		if (abs($total_doc - $payment_bank) > 0.5) {
+		$jalur_payment = $this->Pembayaran_material_model->get_jalur_payment($ids);
+		if ($jalur_payment === 'campuran') {
 			echo json_encode([
 				'status' => 0,
-				'pesan'  => 'Nilai Payment Bank tidak sama dengan total dokumen. Total dokumen: ' . number_format($total_doc, 0, ',', '.') .
-					' | Payment Bank: ' . number_format($payment_bank, 0, ',', '.')
+				'pesan'  => 'Dokumen yang dipilih berisi gabungan Pembayaran PR dan Non PR. Pilih salah satu jenis saja.'
 			]);
 			return;
 		}
 
-		// kontrol batch (debit = total_doc + bank_charge ; kredit = payment_bank + payment_bank_charge)
-		$selisih_total = ($total_doc + $bank_charge) - ($payment_bank + $payment_bank_charge);
+		$admin_ditanggung = null;
+		if ($jalur_payment === 'po') {
+			// Jalur PO / Pembayaran PR (form lama): perilaku tidak berubah.
+			// OPTIONAL: validasi agar user tidak salah input payment_bank
+			if (abs($total_doc - $payment_bank) > 0.5) {
+				echo json_encode([
+					'status' => 0,
+					'pesan'  => 'Nilai Payment Bank tidak sama dengan total dokumen. Total dokumen: ' . number_format($total_doc, 0, ',', '.') .
+						' | Payment Bank: ' . number_format($payment_bank, 0, ',', '.')
+				]);
+				return;
+			}
+
+			// kontrol batch (debit = total_doc + bank_charge ; kredit = payment_bank + payment_bank_charge)
+			$selisih_total = ($total_doc + $bank_charge) - ($payment_bank + $payment_bank_charge);
+		} else {
+			// Jalur Non PR (form baru).
+			// Validasi lama (dinonaktifkan): Payment Bank harus sama dengan total dokumen (sebelum PPh/PPN).
+			// Tidak lagi dipakai karena Payment Bank sekarang = Request - PPh + PPN - Bank Charge (ditanggung penerima).
+			// if (abs($total_doc - $payment_bank) > 0.5) {
+			// 	echo json_encode([
+			// 		'status' => 0,
+			// 		'pesan'  => 'Nilai Payment Bank tidak sama dengan total dokumen. Total dokumen: ' . number_format($total_doc, 0, ',', '.') .
+			// 			' | Payment Bank: ' . number_format($payment_bank, 0, ',', '.')
+			// 	]);
+			// 	return;
+			// }
+
+			// Admin bank: penerima -> tanpa debit biaya admin, perusahaan -> debit biaya admin = payment_bank_charge
+			$admin_ditanggung = ($post['admin_ditanggung'] ?? 'perusahaan') === 'penerima' ? 'penerima' : 'perusahaan';
+			$bank_charge_potong = 0; // Bank Charge (bawah) yang mengurangi Total payment (hanya jika ditanggung penerima)
+			if ($admin_ditanggung === 'penerima') {
+				$bank_charge_potong = $bank_charge;
+				$bank_charge = 0;
+			} else {
+				$bank_charge = $payment_bank_charge;
+			}
+
+			// Total PPh & PPN per baris (kasbon tidak memakai pajak)
+			$total_pph_doc = 0;
+			$total_ppn_doc = 0;
+			if (!empty($post['dt']) && is_array($post['dt'])) {
+				$tipe_by_id = [];
+				foreach ($rows as $r) $tipe_by_id[$r->id] = $r->tipe;
+				foreach ($post['dt'] as $detail_pajak) {
+					$id_line_pajak = $detail_pajak['id_payment'] ?? null;
+					if (!$id_line_pajak || ($tipe_by_id[$id_line_pajak] ?? '') == 'kasbon') continue;
+					$total_pph_doc += $money($detail_pajak['nilai_pph'] ?? 0);
+					$total_ppn_doc += $money($detail_pajak['nilai_ppn'] ?? 0);
+				}
+			}
+
+			// kontrol batch: Payment Bank - (Request Payment - PPh + PPN - Bank Charge ditanggung penerima)
+			$selisih_total = $payment_bank - (($total_doc - $total_pph_doc + $total_ppn_doc) - $bank_charge_potong);
+		}
 
 		// -------- upload --------
 		$config['upload_path']   = 'uploads/expense/';
@@ -1779,6 +1840,12 @@ class Pembayaran_material extends Admin_Controller
 				'created_on'          => date('Y-m-d H:i:s'),
 			]);
 			if (!$ok) throw new Exception('Insert tr_payment_paid gagal: ' . json_encode($this->db->error()));
+
+			// Simpan mode admin bank (perusahaan/penerima) jika kolomnya sudah ada di tr_payment_paid
+			if ($admin_ditanggung !== null && $this->db->field_exists('admin_ditanggung', 'tr_payment_paid')) {
+				$this->db->where('id', $id_payment_paid);
+				$this->db->update('tr_payment_paid', ['admin_ditanggung' => $admin_ditanggung]);
+			}
 
 			// 3) update DETAIL batch metadata (banyak baris)
 			$update = [
