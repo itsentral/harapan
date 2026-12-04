@@ -652,13 +652,17 @@ class Report_penagihan extends Admin_Controller
         }
 
         // 6. Realisasi Penjualan = actual penjualan berdasarkan invoice (delivery_date), sama seperti Report Penjualan per Sales
-        $this->db->select("SUM(i.grand_total) as total", false);
+        // Realisasi dihitung bersih: invoice ber-Credit Note tetap masuk tapi nilainya dikurangi
+        // CN-nya; hanya invoice batal penuh yang dibuang. Lihat helpers/penjualan_helper.php.
+        $this->load->helper('penjualan');
+        $this->db->select("SUM(i.grand_total - IFNULL(cn.nilai_cn, 0)) as total", false);
         $this->db->from('tr_invoice_sales i');
         $this->db->join('master_customers c', 'c.id_customer = i.id_customer', 'left');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
         $this->db->where('c.id_karyawan', $id_sales);
         $this->db->where("YEAR(i.delivery_date) = " . (int)$tahun, null, false);
         $this->db->where("MONTH(i.delivery_date) = " . (int)$bulan, null, false);
-        $this->db->where('IFNULL(i.is_cancel,0)', 0);
+        $this->db->where(sql_invoice_bukan_batal('i'), null, false);
         $result = $this->db->get()->row_array();
         $realisasi_penjualan_val = (float)($result['total'] ?? 0);
 

@@ -18,7 +18,8 @@ defined('BASEPATH') or exit('No direct script access allowed');
  * - Umur        : hari lewat jatuh tempo (hari ini - jatuh tempo), dipakai untuk chart aging.
  * - Late Debt   : umur 15-30 hari, Bad Debt: umur > 30 hari. Kartu & tabel "Jatuh Tempo"/"Macet"
  *                 memakai rumus Report_debt (lihat get_open_invoices).
- * - Tertagih    : SUM(total_bayar_idr + total_cn_idr + pembulatan_idr) berdasarkan tgl_pembayaran
+ * - Tertagih    : SUM(COALESCE tiap komponen: total_bayar_idr + total_cn_idr + pembulatan_idr)
+ *                 berdasarkan tgl_pembayaran
  *                 pada bulan tersebut, yaitu seluruh komponen yang mengurangi piutang lewat
  *                 dokumen pembayaran. Dipecah jadi pelunasan invoice bulan itu sendiri dan
  *                 pelunasan tagihan bulan sebelumnya.
@@ -31,8 +32,10 @@ defined('BASEPATH') or exit('No direct script access allowed');
  *                 pada bulan berjalan yang penjualannya baru beberapa hari.
  *
  * Identitas yang selalu berlaku (dipakai untuk verifikasi angka):
- *   piutang awal bulan + penjualan bulan - tertagih bulan - CN retur bulan = piutang akhir bulan
- * CN retur mengurangi piutang tetapi bukan hasil penagihan, jadi tidak masuk "tertagih".
+ *   piutang awal bulan + penjualan bersih bulan - tertagih bulan = piutang akhir bulan
+ * Credit Note TIDAK muncul sebagai suku tersendiri karena sudah ikut mengurangi
+ * "penjualan bersih". Satu-satunya hal yang menggeser identitas ini adalah CN yang
+ * tanggal returnya jatuh di bulan berbeda dari tanggal invoice-nya.
  */
 class Dashboard_sbf_model extends BF_Model
 {
@@ -266,12 +269,16 @@ class Dashboard_sbf_model extends BF_Model
      */
     public function get_tertagih_per_bulan($start, $end_exclusive)
     {
+        // Tiap komponen WAJIB dibungkus COALESCE sebelum dijumlahkan: total_cn_idr NULL pada
+        // sebagian besar baris, dan NULL + angka = NULL akan membuang seluruh baris itu dari SUM.
+        $bayar = "(COALESCE(d.total_bayar_idr, 0) + COALESCE(d.total_cn_idr, 0) + COALESCE(d.pembulatan_idr, 0))";
+
         $sql = "
             SELECT DATE_FORMAT(p.tgl_pembayaran, '%Y-%m') AS ym,
-                   COALESCE(SUM(d.total_bayar_idr + d.total_cn_idr + d.pembulatan_idr), 0) AS total,
+                   COALESCE(SUM({$bayar}), 0) AS total,
                    COALESCE(SUM(
                        CASE WHEN DATE_FORMAT(i.created_on, '%Y-%m') = DATE_FORMAT(p.tgl_pembayaran, '%Y-%m')
-                            THEN d.total_bayar_idr + d.total_cn_idr + d.pembulatan_idr ELSE 0 END
+                            THEN {$bayar} ELSE 0 END
                    ), 0) AS kohort
             FROM tr_invoice_payment_detail d
             INNER JOIN tr_invoice_payment p ON p.kd_pembayaran = d.kd_pembayaran

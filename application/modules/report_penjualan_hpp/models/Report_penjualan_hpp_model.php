@@ -7,6 +7,7 @@ class Report_penjualan_hpp_model extends BF_Model
     public function __construct()
     {
         parent::__construct();
+        $this->load->helper('penjualan');
         $this->ENABLE_ADD     = has_permission('Report_Penjualan_HPP.Add');
         $this->ENABLE_MANAGE  = has_permission('Report_Penjualan_HPP.Manage');
         $this->ENABLE_VIEW    = has_permission('Report_Penjualan_HPP.View');
@@ -155,21 +156,23 @@ class Report_penjualan_hpp_model extends BF_Model
             dt.id_delivery,
             dt.id_produk,
             dt.nm_produk,
-            ROUND(dt.qty) AS qty,
+            ROUND(dt.qty - IFNULL(cn.qty_cn, 0)) AS qty,
             IFNULL(dt.harga_beli, 0)  AS costbook_invoice,
-            dt.subtotal
+            (dt.subtotal - IFNULL(cn.nilai_cn, 0)) AS subtotal
         ";
 
         // Closure: apply joins
         $apply_joins = function () {
             $this->db->join('tr_invoice_sales i', 'i.id_invoice = dt.id_invoice', 'inner');
+            $this->db->join(sql_cn_per_produk() . ' cn', 'cn.id_invoice = dt.id_invoice AND cn.id_produk = dt.id_produk', 'left');
         };
 
         // Closure: apply filters
         $apply_filters = function () use ($tgl_dari, $tgl_sampai) {
-            // is_cancel: 1 = credit note (batal), 2 = partial CN (penjualan masih ada)
-            $this->db->where('IFNULL(i.is_cancel, 0) <>', 1, false);
-            $this->db->where('IFNULL(dt.qty, 0) >', 0, false);
+            // Hanya invoice batal penuh (is_cancel = 1) yang dibuang. is_cancel = 2 cuma menandai
+            // "ada CN", bukan besarnya - nilainya dikurangi lewat join cn di atas.
+            $this->db->where(sql_invoice_bukan_batal('i'), null, false);
+            $this->db->where('(dt.qty - IFNULL(cn.qty_cn, 0)) > 0', null, false);
 
             if (!empty($tgl_dari) && !empty($tgl_sampai)) {
                 $this->db->where('DATE(i.created_on) >=', $tgl_dari);
@@ -252,14 +255,16 @@ class Report_penjualan_hpp_model extends BF_Model
                 dt.id_delivery,
                 dt.id_produk,
                 dt.nm_produk,
-                ROUND(dt.qty) AS qty,
+                ROUND(dt.qty - IFNULL(cn.qty_cn, 0)) AS qty,
                 IFNULL(dt.harga_beli, 0)  AS costbook_invoice,
-                dt.subtotal
+                (dt.subtotal - IFNULL(cn.nilai_cn, 0)) AS subtotal
             FROM tr_invoice_sales_detail dt
             INNER JOIN tr_invoice_sales i
                 ON i.id_invoice = dt.id_invoice
+            LEFT JOIN " . sql_cn_per_produk() . " cn
+                ON cn.id_invoice = dt.id_invoice AND cn.id_produk = dt.id_produk
             WHERE IFNULL(i.is_cancel, 0) <> 1
-              AND IFNULL(dt.qty, 0) > 0
+              AND (dt.qty - IFNULL(cn.qty_cn, 0)) > 0
         ";
 
         $binds = [];

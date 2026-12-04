@@ -25,10 +25,25 @@ class Report_piutang_aging_model extends BF_Model
     {
         $today_ts = strtotime(date('Y-m-d'));
 
-        // 1. Ambil semua invoice aktif (belum di-cancel)
+        // CN dari modul Retur Credit Note per invoice (tidak mengurangi grand_total invoice).
+        $cn_map = [];
+        $cn_q = $this->db->select('id_invoice, COALESCE(SUM(total_harga), 0) AS total_cn', false)
+            ->from('tr_retur')
+            ->where('jenis_retur', 2)
+            ->where('status', 2)
+            ->group_by('id_invoice')
+            ->get();
+        if ($cn_q) {
+            foreach ($cn_q->result_array() as $r) {
+                $cn_map[$r['id_invoice']] = (float)$r['total_cn'];
+            }
+        }
+
+        // 1. Ambil semua invoice aktif (belum di-cancel).
+        // is_cancel = 2 berarti invoice punya Credit Note (masih aktif, bisa partial).
         $this->db->select('id_invoice, id_customer, nm_customer, created_on AS tgl_invoice, grand_total AS nilai_invoice');
         $this->db->from('tr_invoice_sales');
-        $this->db->where('is_cancel', null);
+        $this->db->where('(is_cancel IS NULL OR is_cancel = 2)', null, false);
         $this->db->order_by('nm_customer ASC, created_on ASC, id_invoice ASC');
         $query = $this->db->get();
 
@@ -70,7 +85,8 @@ class Report_piutang_aging_model extends BF_Model
             }
 
             $nilai_invoice = (float)$inv['nilai_invoice'];
-            $sisa_piutang  = $nilai_invoice - $total_pelunasan;
+            $cn_retur      = isset($cn_map[$inv['id_invoice']]) ? $cn_map[$inv['id_invoice']] : 0;
+            $sisa_piutang  = $nilai_invoice - $total_pelunasan - $cn_retur;
 
             // Skip invoice yang sudah lunas / tidak ada sisa piutang
             if ($sisa_piutang <= 0) {

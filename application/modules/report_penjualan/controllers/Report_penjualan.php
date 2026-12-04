@@ -158,8 +158,17 @@ class Report_penjualan extends Admin_Controller
 
         foreach ($rows as $row) {
 
-            if ((int)$row->is_cancel === 1 || (int)$row->is_cancel === 2) {
-                $status = 'Credit Note';
+            // Sama dengan grid: is_cancel = 1 berarti batal; adanya CN dinilai dari nilai CN-nya,
+            // bukan dari is_cancel = 2 yang hanya menandai "ada CN" tanpa menyatakan besarnya.
+            $nilai_cn    = (float) ($row->nilai_cn ?? 0);
+            $total_bruto = (float) ($row->total_bruto ?? 0);
+
+            if ((int)$row->is_cancel === 1) {
+                $status = 'Batal';
+            } elseif ($nilai_cn > 0 && $nilai_cn >= $total_bruto) {
+                $status = 'Credit Note Penuh';
+            } elseif ($nilai_cn > 0) {
+                $status = 'CN Sebagian';
             } else {
                 $status = ((int)$row->sts === 1) ? 'Belum Lunas' : 'Lunas';
             }

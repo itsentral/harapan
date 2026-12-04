@@ -33,19 +33,23 @@ class Report_warehouse_invoiced_model extends BF_Model
             h.nm_customer,
             d.id_produk AS id_product,
             d.nm_produk AS product,
-            d.qty,
+            (d.qty - IFNULL(cn.qty_cn, 0)) AS qty,
             d.harga_beli AS costbook,
-            (d.harga_beli * d.qty) AS total_harga
+            (d.harga_beli * (d.qty - IFNULL(cn.qty_cn, 0))) AS total_harga
         ', false);
         $this->db->from('tr_invoice_sales_detail d');
         $this->db->join('tr_invoice_sales h', 'h.id_invoice = d.id_invoice', 'left');
+        $this->load->helper('penjualan');
+        $this->db->join(
+            sql_cn_per_produk() . ' cn',
+            'cn.id_invoice = d.id_invoice AND cn.id_produk = d.id_produk',
+            'left'
+        );
         $this->db->where('h.tipe_billing', 'delivery');
 
-        // Hanya invoice aktif (yang dibatalkan / is_cancel = 1 tidak ditampilkan).
-        $this->db->group_start();
-        $this->db->where('h.is_cancel', null);
-        $this->db->or_where('h.is_cancel', 0);
-        $this->db->group_end();
+        // Hanya invoice batal penuh (is_cancel = 1) yang dibuang. Invoice ber-Credit Note tetap
+        // ditampilkan dengan qty bersih; is_cancel = 2 hanya menandai "ada CN", bukan besarnya.
+        $this->db->where(sql_invoice_bukan_batal('h'), null, false);
 
         if (!empty($start_date)) {
             $this->db->where('DATE(h.created_on) >=', $start_date);

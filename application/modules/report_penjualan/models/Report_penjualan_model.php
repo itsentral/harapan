@@ -10,10 +10,66 @@ class Report_penjualan_model extends BF_Model
     public function __construct()
     {
         parent::__construct();
+        $this->load->helper('penjualan');
         $this->ENABLE_ADD     = has_permission('Report_Penjualan.Add');
         $this->ENABLE_MANAGE  = has_permission('Report_Penjualan.Manage');
         $this->ENABLE_VIEW    = has_permission('Report_Penjualan.View');
         $this->ENABLE_DELETE  = has_permission('Report_Penjualan.Delete');
+    }
+
+    /* ------------------------------------------------------------------
+     * Credit Note
+     *
+     * Penjualan dihitung bersih: invoice yang punya Credit Note tetap masuk,
+     * tapi nilainya dikurangi CN-nya. Hanya invoice is_cancel = 1 (batal penuh)
+     * yang dibuang. Definisi lengkap ada di helpers/penjualan_helper.php.
+     * ------------------------------------------------------------------ */
+
+    /** Filter invoice + join CN pada grain invoice (report per customer / per bulan). */
+    private function _filter_invoice_cn($alias = 'i')
+    {
+        $this->db->where(sql_invoice_bukan_batal($alias), null, false);
+        $this->db->join(sql_cn_per_invoice() . ' cn', "cn.id_invoice = {$alias}.id_invoice", 'left');
+    }
+
+    /** Filter invoice + join CN pada grain produk (report per produk / per barang). */
+    private function _filter_produk_cn($alias_inv = 'i', $alias_det = 'd')
+    {
+        $this->db->where(sql_invoice_bukan_batal($alias_inv), null, false);
+        $this->db->join(
+            sql_cn_per_produk() . ' cn',
+            "cn.id_invoice = {$alias_det}.id_invoice AND cn.id_produk = {$alias_det}.id_produk",
+            'left'
+        );
+    }
+
+    /** Ekspresi nilai penjualan bersih pada grain invoice. */
+    private function _net_invoice($alias = 'i')
+    {
+        return "({$alias}.grand_total - IFNULL(cn.nilai_cn, 0))";
+    }
+
+    /** Ekspresi nilai penjualan bersih pada grain produk. */
+    private function _net_produk($alias = 'd')
+    {
+        return "({$alias}.subtotal - IFNULL(cn.nilai_cn, 0))";
+    }
+
+    /** Ekspresi qty bersih pada grain produk. */
+    private function _net_qty($alias = 'd')
+    {
+        return "({$alias}.qty - IFNULL(cn.qty_cn, 0))";
+    }
+
+    /**
+     * Ekspresi HPP bersih pada grain produk.
+     * Qty yang diretur dikalikan costbook invoice itu sendiri, bukan harga_beli di
+     * tr_retur_detail yang masih kosong untuk CN lama - kalau pakai itu, qty berkurang
+     * tapi HPP tidak, dan marginnya jadi minus palsu.
+     */
+    private function _net_hpp($alias = 'd')
+    {
+        return "(IFNULL({$alias}.harga_beli, 0) * ({$alias}.qty - IFNULL(cn.qty_cn, 0)))";
     }
 
     // =============================
@@ -49,14 +105,21 @@ class Report_penjualan_model extends BF_Model
             $nestedData = [];
             $status = '';
 
-            if ($row['is_cancel'] == 1 || $row['is_cancel'] == 2) {
-                $status = "<span class='badge bg-red'>Credit Note</span>";
+            // is_cancel = 1 berarti invoice dibatalkan. Adanya Credit Note dinilai dari nilai CN-nya,
+            // bukan dari is_cancel = 2: flag itu hanya menandai "ada CN", tidak menyatakan besarnya.
+            $nilai_cn    = (float) ($row['nilai_cn'] ?? 0);
+            $total_bruto = (float) ($row['total_bruto'] ?? 0);
+
+            if ($row['is_cancel'] == 1) {
+                $status = "<span class='badge bg-red'>Batal</span>";
+            } elseif ($nilai_cn > 0 && $nilai_cn >= $total_bruto) {
+                $status = "<span class='badge bg-red'>Credit Note Penuh</span>";
+            } elseif ($nilai_cn > 0) {
+                $status = "<span class='badge bg-orange'>CN Sebagian</span>";
+            } elseif ($row['sts'] == 1) {
+                $status = "<span class='badge bg-yellow'>Belum Lunas</span>";
             } else {
-                if ($row['sts'] == 1) {
-                    $status = "<span class='badge bg-yellow'>Belum Lunas</span>";
-                } else {
-                    $status = " <span class='badge bg-green'>Lunas</span>";
-                }
+                $status = " <span class='badge bg-green'>Lunas</span>";
             }
 
             $nestedData[] = "<div class='text-center'>{$urut}</div>";
@@ -119,17 +182,23 @@ class Report_penjualan_model extends BF_Model
         // total        = Total Invoice INCLUDE PPN (nilai riil tagihan ke customer).
         // total_dpp    = Total Invoice EXCLUDE PPN (DPP), ROUND(grand_total / 1.11),
         //                disamakan dengan Pendapatan Penjualan 4101-01-01.
-        $select = 'i.id_invoice, i.created_on, i.grand_total as total, ROUND(i.grand_total / 1.11) as total_dpp, i.total_bayar, i.piutang, i.jatuh_tempo, i.id_customer, i.nm_customer, i.sts, i.is_cancel,
-               DATEDIFF(i.jatuh_tempo, DATE(i.created_on)) AS umur';
+        // Nilai invoice ditampilkan BERSIH (sudah dikurangi Credit Note) supaya satu baris di sini
+        // sama dengan kontribusinya di report per pelanggan / per produk / per sales.
+        $net    = $this->_net_invoice('i');
+        $select = "i.id_invoice, i.created_on, {$net} as total, ROUND({$net} / 1.11) as total_dpp, i.total_bayar, i.piutang, i.jatuh_tempo, i.id_customer, i.nm_customer, i.sts, i.is_cancel,
+               IFNULL(cn.nilai_cn, 0) AS nilai_cn, i.grand_total AS total_bruto,
+               DATEDIFF(i.jatuh_tempo, DATE(i.created_on)) AS umur";
 
         // 1) totalData (opsional: mau dihitung setelah filter tanggal atau tidak)
-        $this->db->select($select)->from('tr_invoice_sales i');
+        $this->db->select($select, false)->from('tr_invoice_sales i');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
         $apply_filters();                 // <-- kalau totalData ikut filter periode
         $this->db->group_by('i.id_invoice');
         $totalData = $this->db->count_all_results();
 
         // 2) totalFiltered
-        $this->db->select($select)->from('tr_invoice_sales i');
+        $this->db->select($select, false)->from('tr_invoice_sales i');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
         $apply_filters();                 // <-- penting
         $this->db->group_by('i.id_invoice');
 
@@ -142,7 +211,8 @@ class Report_penjualan_model extends BF_Model
         $totalFiltered = $this->db->count_all_results();
 
         // 3) data
-        $this->db->select($select)->from('tr_invoice_sales i');
+        $this->db->select($select, false)->from('tr_invoice_sales i');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
         $apply_filters();                 // <-- penting
         $this->db->group_by('i.id_invoice');
 
@@ -174,20 +244,24 @@ class Report_penjualan_model extends BF_Model
 
     public function get_export_report($like_value = NULL, $tgl_dari = NULL, $tgl_sampai = NULL, $id_sales = NULL)
     {
-        $this->db->select('
+        $net = $this->_net_invoice('i');
+        $this->db->select("
         i.id_invoice,
         i.created_on,
-        i.grand_total as total,
-        ROUND(i.grand_total / 1.11) as total_dpp,
+        {$net} as total,
+        ROUND({$net} / 1.11) as total_dpp,
         i.total_bayar,
         i.piutang,
         i.jatuh_tempo,
         i.nm_customer,
         i.sts,
         i.is_cancel,
+        IFNULL(cn.nilai_cn, 0) AS nilai_cn,
+        i.grand_total AS total_bruto,
         DATEDIFF(i.jatuh_tempo, DATE(i.created_on)) AS umur
-    ');
+    ", false);
         $this->db->from('tr_invoice_sales i');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
 
         // Filter Sales (Join ke master customer)
         if (!empty($id_sales)) {
@@ -317,21 +391,22 @@ class Report_penjualan_model extends BF_Model
 
         // total_invoice     = INCLUDE PPN (nilai riil tagihan).
         // total_invoice_dpp = EXCLUDE PPN (DPP), ROUND(SUM(grand_total)/1.11), setara 4101-01-01.
-        $select = '
+        $net    = $this->_net_invoice('i');
+        $select = "
         i.id_customer,
         i.nm_customer,
-        SUM(i.grand_total) AS total_invoice,
-        ROUND(SUM(i.grand_total) / 1.11) AS total_invoice_dpp,
+        SUM({$net}) AS total_invoice,
+        ROUND(SUM({$net}) / 1.11) AS total_invoice_dpp,
         SUM(i.total_bayar) AS total_bayar,
         SUM(i.piutang) AS total_piutang
-    ';
+    ";
 
         // =============================
         // 1) totalData (jumlah customer yang muncul)
         // =============================
         $this->db->select('i.id_customer');
         $this->db->from('tr_invoice_sales i');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_invoice_cn('i');
         $apply_filters();
         $this->db->group_by('i.id_customer, i.nm_customer');
         $totalData = $this->db->count_all_results();
@@ -341,7 +416,7 @@ class Report_penjualan_model extends BF_Model
         // =============================
         $this->db->select('i.id_customer');
         $this->db->from('tr_invoice_sales i');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_invoice_cn('i');
         $apply_filters();
 
         if (!empty($like_value)) {
@@ -358,7 +433,7 @@ class Report_penjualan_model extends BF_Model
         // =============================
         $this->db->select($select);
         $this->db->from('tr_invoice_sales i');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_invoice_cn('i');
         $apply_filters();
 
         if (!empty($like_value)) {
@@ -421,16 +496,17 @@ class Report_penjualan_model extends BF_Model
         // Disamakan dengan tampilan (get_query_json_customer): ambil total_invoice,
         // total_bayar, dan total_piutang, group per id_customer + nm_customer.
         // total_invoice (include PPN) + total_invoice_dpp (exclude PPN / DPP) utk export.
-        $this->db->select('
+        $net = $this->_net_invoice('i');
+        $this->db->select("
         i.id_customer,
         i.nm_customer,
-        SUM(i.grand_total) AS total_invoice,
-        ROUND(SUM(i.grand_total) / 1.11) AS total_invoice_dpp,
+        SUM({$net}) AS total_invoice,
+        ROUND(SUM({$net}) / 1.11) AS total_invoice_dpp,
         SUM(i.total_bayar) AS total_bayar,
         SUM(i.piutang) AS total_piutang
-    ');
+    ", false);
         $this->db->from('tr_invoice_sales i');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_invoice_cn('i');
 
         // Filter Sales (Join ke master customer)
         if (!empty($id_sales)) {
@@ -465,14 +541,15 @@ class Report_penjualan_model extends BF_Model
     public function get_grand_total_customer($like_value = NULL, $tgl_dari = NULL, $tgl_sampai = NULL, $id_sales = NULL)
     {
         // Grand total footer: include PPN + exclude PPN (DPP).
-        $this->db->select('
-            SUM(i.grand_total) AS total_invoice,
-            ROUND(SUM(i.grand_total) / 1.11) AS total_invoice_dpp,
+        $net = $this->_net_invoice('i');
+        $this->db->select("
+            SUM({$net}) AS total_invoice,
+            ROUND(SUM({$net}) / 1.11) AS total_invoice_dpp,
             SUM(i.total_bayar) AS total_bayar,
             SUM(i.piutang) AS total_piutang
-        ', false);
+        ", false);
         $this->db->from('tr_invoice_sales i');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_invoice_cn('i');
 
         // Filter Sales (Join ke master customer)
         if (!empty($id_sales)) {
@@ -614,7 +691,7 @@ class Report_penjualan_model extends BF_Model
         // =============================
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner'); // <-- sesuaikan kalau key beda
-        $this->db->where('i.is_cancel', NULL); // IS NULL
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
 
         // count group unik produk+satuan (pakai id_produk jika ada, fallback nm_produk)
@@ -626,7 +703,7 @@ class Report_penjualan_model extends BF_Model
         // =============================
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
         $apply_search_filter();
 
@@ -641,19 +718,19 @@ class Report_penjualan_model extends BF_Model
         $this->db->select("
         d.nm_produk AS nama_barang,
         d.uom AS satuan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp,
-        SUM(IFNULL(d.harga_beli,0) * d.qty) AS hpp_total,
-        (ROUND(SUM(d.subtotal) / 1.11) - SUM(IFNULL(d.harga_beli,0) * d.qty)) AS margin_total,
-        IF(ROUND(SUM(d.subtotal) / 1.11) > 0,
-            (ROUND(SUM(d.subtotal) / 1.11) - SUM(IFNULL(d.harga_beli,0) * d.qty)) / ROUND(SUM(d.subtotal) / 1.11) * 100,
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp,
+        SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0))) AS hpp_total,
+        (ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) - SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0)))) AS margin_total,
+        IF(ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) > 0,
+            (ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) - SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0)))) / ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) * 100,
             0) AS persen_margin
     ", false);
 
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
         $apply_search_filter();
 
@@ -686,14 +763,14 @@ class Report_penjualan_model extends BF_Model
         $this->db->select("
         d.nm_produk AS nama_barang,
         d.uom AS satuan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp,
-        SUM(IFNULL(d.harga_beli,0) * d.qty) AS hpp_total
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp,
+        SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0))) AS hpp_total
     ", false);
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
 
         // filter tanggal (created_on)
         if (!empty($tgl_dari)) {
@@ -726,14 +803,14 @@ class Report_penjualan_model extends BF_Model
     {
         // Grand total footer: include PPN + exclude PPN (DPP).
         $this->db->select("
-            SUM(d.qty) AS qty_total,
-            SUM(d.subtotal) AS penjualan_total,
-            ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp,
-            SUM(IFNULL(d.harga_beli,0) * d.qty) AS hpp_total
+            SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+            SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+            ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp,
+            SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0))) AS hpp_total
         ", false);
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
 
         // filter tanggal (created_on) - samakan dengan grid
         if (!empty($tgl_dari)) {
@@ -925,7 +1002,7 @@ class Report_penjualan_model extends BF_Model
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
         // $this->db->join('ms_customer c', 'c.id_customer = i.id_customer', 'left'); // kalau perlu
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
 
         $this->db->select("COUNT(DISTINCT CONCAT(IFNULL(d.id_produk,''),'|',IFNULL(i.id_customer,''))) AS total", false);
@@ -940,7 +1017,7 @@ class Report_penjualan_model extends BF_Model
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
         // $this->db->join('ms_customer c', 'c.id_customer = i.id_customer', 'left');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
         $apply_search_filter();
 
@@ -958,15 +1035,15 @@ class Report_penjualan_model extends BF_Model
         d.id_produk,
         d.nm_produk AS nama_barang,
         IFNULL(i.nm_customer,'-') AS pelanggan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp
     ", false);
 
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
         // $this->db->join('ms_customer c', 'c.id_customer = i.id_customer', 'left'); // kalau dipakai, ubah pelanggan jadi IFNULL(c.nm_customer,i.nm_customer)
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
         $apply_date_filter();
         $apply_search_filter();
 
@@ -1003,14 +1080,14 @@ class Report_penjualan_model extends BF_Model
         d.id_produk,
         d.nm_produk AS nama_barang,
         IFNULL(i.nm_customer,'-') AS pelanggan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp
     ", false);
 
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', null);
+        $this->_filter_produk_cn('i', 'd');
 
         // filter tanggal (created_on)
         if (!empty($tgl_dari)) {
@@ -1202,7 +1279,7 @@ class Report_penjualan_model extends BF_Model
         // ===== totalData (jumlah kombinasi customer+produk+uom) =====
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
         $apply_filters();
 
         $this->db->select("COUNT(DISTINCT CONCAT(IFNULL(i.nm_customer,''),'|',IFNULL(d.nm_produk,''),'|',IFNULL(d.uom,''))) AS total", false);
@@ -1212,7 +1289,7 @@ class Report_penjualan_model extends BF_Model
         // ===== totalFiltered =====
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
         $apply_filters();
         $apply_search_filter();
 
@@ -1227,15 +1304,15 @@ class Report_penjualan_model extends BF_Model
         IFNULL(i.nm_customer,'-') AS pelanggan,
         d.nm_produk AS nama_barang,
         d.uom AS satuan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp,
-        SUM(IFNULL(d.harga_beli,0) * d.qty) AS hpp_total
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp,
+        SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0))) AS hpp_total
     ", false);
 
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
         $apply_filters();
         $apply_search_filter();
 
@@ -1267,15 +1344,15 @@ class Report_penjualan_model extends BF_Model
         IFNULL(i.nm_customer,'-') AS pelanggan,
         d.nm_produk AS nama_barang,
         d.uom AS satuan,
-        SUM(d.qty) AS qty_total,
-        SUM(d.subtotal) AS penjualan_total,
-        ROUND(SUM(d.subtotal) / 1.11) AS penjualan_total_dpp,
-        SUM(IFNULL(d.harga_beli,0) * d.qty) AS hpp_total
+        SUM(d.qty - IFNULL(cn.qty_cn, 0)) AS qty_total,
+        SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) AS penjualan_total,
+        ROUND(SUM(d.subtotal - IFNULL(cn.nilai_cn, 0)) / 1.11) AS penjualan_total_dpp,
+        SUM(IFNULL(d.harga_beli,0) * (d.qty - IFNULL(cn.qty_cn, 0))) AS hpp_total
     ", false);
 
         $this->db->from('tr_invoice_sales i');
         $this->db->join('tr_invoice_sales_detail d', 'd.id_invoice = i.id_invoice', 'inner');
-        $this->db->where('i.is_cancel', NULL);
+        $this->_filter_produk_cn('i', 'd');
 
         // Filter Sales (join ke master customer) - samakan dengan grid
         if (!empty($id_sales)) {
@@ -1355,18 +1432,18 @@ class Report_penjualan_model extends BF_Model
         // =========================
         $this->db->select("
         c.id_karyawan,
-        SUM(CASE WHEN MONTH(i.created_on)=1  THEN i.grand_total ELSE 0 END) AS jan,
-        SUM(CASE WHEN MONTH(i.created_on)=2  THEN i.grand_total ELSE 0 END) AS feb,
-        SUM(CASE WHEN MONTH(i.created_on)=3  THEN i.grand_total ELSE 0 END) AS mar,
-        SUM(CASE WHEN MONTH(i.created_on)=4  THEN i.grand_total ELSE 0 END) AS apr,
-        SUM(CASE WHEN MONTH(i.created_on)=5  THEN i.grand_total ELSE 0 END) AS mei,
-        SUM(CASE WHEN MONTH(i.created_on)=6  THEN i.grand_total ELSE 0 END) AS jun,
-        SUM(CASE WHEN MONTH(i.created_on)=7  THEN i.grand_total ELSE 0 END) AS jul,
-        SUM(CASE WHEN MONTH(i.created_on)=8  THEN i.grand_total ELSE 0 END) AS agu,
-        SUM(CASE WHEN MONTH(i.created_on)=9  THEN i.grand_total ELSE 0 END) AS sep,
-        SUM(CASE WHEN MONTH(i.created_on)=10 THEN i.grand_total ELSE 0 END) AS okt,
-        SUM(CASE WHEN MONTH(i.created_on)=11 THEN i.grand_total ELSE 0 END) AS nov,
-        SUM(CASE WHEN MONTH(i.created_on)=12 THEN i.grand_total ELSE 0 END) AS des
+        SUM(CASE WHEN MONTH(i.created_on)=1  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jan,
+        SUM(CASE WHEN MONTH(i.created_on)=2  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS feb,
+        SUM(CASE WHEN MONTH(i.created_on)=3  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS mar,
+        SUM(CASE WHEN MONTH(i.created_on)=4  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS apr,
+        SUM(CASE WHEN MONTH(i.created_on)=5  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS mei,
+        SUM(CASE WHEN MONTH(i.created_on)=6  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jun,
+        SUM(CASE WHEN MONTH(i.created_on)=7  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jul,
+        SUM(CASE WHEN MONTH(i.created_on)=8  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS agu,
+        SUM(CASE WHEN MONTH(i.created_on)=9  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS sep,
+        SUM(CASE WHEN MONTH(i.created_on)=10 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS okt,
+        SUM(CASE WHEN MONTH(i.created_on)=11 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS nov,
+        SUM(CASE WHEN MONTH(i.created_on)=12 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS des
     ", false);
 
         $this->db->from("tr_invoice_sales i");
@@ -1383,7 +1460,7 @@ class Report_penjualan_model extends BF_Model
         }
 
         // optional: invoice cancel tidak dihitung
-        $this->db->where("IFNULL(i.is_cancel,0) =", 0);
+        $this->_filter_invoice_cn('i');
 
         $this->db->group_by("c.id_karyawan");
 
@@ -1595,24 +1672,24 @@ class Report_penjualan_model extends BF_Model
         // =========================
         $this->db->select("
         c.id_karyawan,
-        SUM(CASE WHEN MONTH(i.created_on)=1  THEN i.grand_total ELSE 0 END) AS jan,
-        SUM(CASE WHEN MONTH(i.created_on)=2  THEN i.grand_total ELSE 0 END) AS feb,
-        SUM(CASE WHEN MONTH(i.created_on)=3  THEN i.grand_total ELSE 0 END) AS mar,
-        SUM(CASE WHEN MONTH(i.created_on)=4  THEN i.grand_total ELSE 0 END) AS apr,
-        SUM(CASE WHEN MONTH(i.created_on)=5  THEN i.grand_total ELSE 0 END) AS mei,
-        SUM(CASE WHEN MONTH(i.created_on)=6  THEN i.grand_total ELSE 0 END) AS jun,
-        SUM(CASE WHEN MONTH(i.created_on)=7  THEN i.grand_total ELSE 0 END) AS jul,
-        SUM(CASE WHEN MONTH(i.created_on)=8  THEN i.grand_total ELSE 0 END) AS agu,
-        SUM(CASE WHEN MONTH(i.created_on)=9  THEN i.grand_total ELSE 0 END) AS sep,
-        SUM(CASE WHEN MONTH(i.created_on)=10 THEN i.grand_total ELSE 0 END) AS okt,
-        SUM(CASE WHEN MONTH(i.created_on)=11 THEN i.grand_total ELSE 0 END) AS nov,
-        SUM(CASE WHEN MONTH(i.created_on)=12 THEN i.grand_total ELSE 0 END) AS des
+        SUM(CASE WHEN MONTH(i.created_on)=1  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jan,
+        SUM(CASE WHEN MONTH(i.created_on)=2  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS feb,
+        SUM(CASE WHEN MONTH(i.created_on)=3  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS mar,
+        SUM(CASE WHEN MONTH(i.created_on)=4  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS apr,
+        SUM(CASE WHEN MONTH(i.created_on)=5  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS mei,
+        SUM(CASE WHEN MONTH(i.created_on)=6  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jun,
+        SUM(CASE WHEN MONTH(i.created_on)=7  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS jul,
+        SUM(CASE WHEN MONTH(i.created_on)=8  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS agu,
+        SUM(CASE WHEN MONTH(i.created_on)=9  THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS sep,
+        SUM(CASE WHEN MONTH(i.created_on)=10 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS okt,
+        SUM(CASE WHEN MONTH(i.created_on)=11 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS nov,
+        SUM(CASE WHEN MONTH(i.created_on)=12 THEN (i.grand_total - IFNULL(cn.nilai_cn, 0)) ELSE 0 END) AS des
     ", false);
 
         $this->db->from("tr_invoice_sales i");
         $this->db->join("master_customers c", "c.id_customer = i.id_customer", "left");
         $this->db->where("YEAR(i.created_on)", $tahun);
-        $this->db->where("IFNULL(i.is_cancel,0) =", 0);
+        $this->_filter_invoice_cn('i');
 
         // hanya customer yg punya sales
         $this->db->where("c.id_karyawan >", 0);

@@ -76,12 +76,16 @@ class Report_margin_achievement_model extends BF_Model
         // =========================
         // Tanggal acuan = created_on (tanggal invoice dibuat), sama dengan tanggal jurnal
         // penjualan & report penjualan lain.
-        $this->db->select('c.id_karyawan, SUM(i.grand_total) as realisasi_omset', false);
+        // Omset dihitung bersih: invoice ber-Credit Note tetap masuk tapi nilainya dikurangi CN-nya,
+        // hanya invoice batal penuh (is_cancel = 1) yang dibuang. Lihat helpers/penjualan_helper.php.
+        $this->load->helper('penjualan');
+        $this->db->select('c.id_karyawan, SUM(i.grand_total - IFNULL(cn.nilai_cn, 0)) as realisasi_omset', false);
         $this->db->from('tr_invoice_sales i');
         $this->db->join('master_customers c', 'c.id_customer = i.id_customer', 'left');
+        $this->db->join(sql_cn_per_invoice() . ' cn', 'cn.id_invoice = i.id_invoice', 'left');
         $this->db->where('YEAR(i.created_on)', $tahun);
         $this->db->where('MONTH(i.created_on)', $bulan_no);
-        $this->db->where('IFNULL(i.is_cancel,0) =', 0, false);
+        $this->db->where(sql_invoice_bukan_batal('i'), null, false);
         $this->db->where('c.id_karyawan >', 0);
         $this->db->group_by('c.id_karyawan');
         $realisasiRows = $this->db->get()->result_array();
@@ -106,17 +110,27 @@ class Report_margin_achievement_model extends BF_Model
         // yang belum punya dt.harga_beli (invoice sebelum fitur costbook), fallback
         // bertingkat: costbook di surat jalan, lalu sales_order_detail.harga_beli,
         // supaya HPP tidak menjadi 0. Join sjd+sod hanya dipakai untuk fallback ini.
+        // Revenue & HPP juga dihitung bersih: qty dan nilai yang kena Credit Note dikurangkan
+        // pada grain produk, sehingga margin per sales konsisten dengan omset bersih di atas.
+        $cnProduk  = sql_cn_per_produk();
+        $netSub    = "(dt.subtotal - IFNULL(cn.nilai_cn, 0))";
+        $netQty    = "(dt.qty - IFNULL(cn.qty_cn, 0))";
+        $costUnit  = "COALESCE(NULLIF(dt.harga_beli, 0), NULLIF(sjd.costbook, 0), sod.harga_beli, 0)";
+
         $sqlMargin = "
             SELECT
                 c.id_karyawan,
-                SUM(dt.subtotal / 1.11) AS revenue,
-                SUM(dt.qty * COALESCE(NULLIF(dt.harga_beli, 0), NULLIF(sjd.costbook, 0), sod.harga_beli, 0)) AS hpp,
-                SUM((dt.subtotal / 1.11) - (dt.qty * COALESCE(NULLIF(dt.harga_beli, 0), NULLIF(sjd.costbook, 0), sod.harga_beli, 0))) AS realisasi_margin_rp
+                SUM({$netSub} / 1.11) AS revenue,
+                SUM({$netQty} * {$costUnit}) AS hpp,
+                SUM(({$netSub} / 1.11) - ({$netQty} * {$costUnit})) AS realisasi_margin_rp
             FROM tr_invoice_sales_detail dt
             INNER JOIN tr_invoice_sales i
                 ON i.id_invoice = dt.id_invoice
             LEFT JOIN master_customers c
                 ON c.id_customer = i.id_customer
+            LEFT JOIN {$cnProduk} cn
+                ON cn.id_invoice = dt.id_invoice
+               AND cn.id_produk  = dt.id_produk
             LEFT JOIN surat_jalan_detail sjd
                 ON sjd.no_surat_jalan = dt.id_delivery
                AND sjd.id_product    = dt.id_produk
@@ -124,7 +138,7 @@ class Report_margin_achievement_model extends BF_Model
                 ON sod.id = sjd.id_so_det
             WHERE YEAR(i.created_on) = ?
               AND MONTH(i.created_on) = ?
-              AND IFNULL(i.is_cancel, 0) = 0
+              AND " . sql_invoice_bukan_batal('i') . "
               AND c.id_karyawan > 0
             GROUP BY c.id_karyawan
         ";
