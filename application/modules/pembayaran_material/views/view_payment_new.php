@@ -117,10 +117,15 @@ foreach ($results['result_payment'] as $item) {
 							?>
 						</select>
 					</td>
-					<td width="15%" style="">Request Payment</td>
+					<?php
+					// Payment Bank sebenarnya ada di header tr_payment_paid. payment_approve.payment_bank hanya nilai per baris dokumen.
+					$header_paid = (!empty($results['payment_header'])) ? $results['payment_header'] : null;
+					$payment_bank_header = ($header_paid !== null) ? (float) $header_paid->payment_bank : (float) $results['result_header']->payment_bank;
+					?>
+					<td width="15%" style="">Payment Bank</td>
 					<td width="5%" class="text-center">:</td>
 					<td width="25%">
-						<input type="text" name="payment_bank" id="" class="form-control form-control-sm text-right input_payment_bank auto_num" value="<?= number_format($results['result_header']->payment_bank, 2) ?>" readonly>
+						<input type="text" name="payment_bank" id="" class="form-control form-control-sm text-right input_payment_bank auto_num" value="<?= number_format($payment_bank_header, 2) ?>" readonly>
 					</td>
 				</tr>
 				<!-- <tr>
@@ -270,6 +275,7 @@ foreach ($results['result_payment'] as $item) {
 						$get_exp_row = $this->db->select('exp_inv_po')->get_where('tr_expense', ['no_doc' => $item->no_doc])->row();
 						$is_po_row = (!empty($get_exp_row) && (int) $get_exp_row->exp_inv_po === 1);
 						$ppn_dipakai = $is_po_row ? 0 : $nilai_ppn;
+						$jalur_po_view = $is_po_row; // satu pembayaran hanya berisi satu jalur
 
 						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_pph + $ppn_dipakai, 2) . '</td>';
 						echo '</tr>';
@@ -320,11 +326,26 @@ foreach ($results['result_payment'] as $item) {
 						<td colspan="5"></td>
 						<td>Kontrol</td>
 						<?php
-						// Ditanggung penerima (form Non PR): Payment Bank = total payment - payment bank charge
-						$potong_admin_penerima = (isset($results['result_header']->admin_ditanggung) && $results['result_header']->admin_ditanggung === 'penerima')
-							? (float) $results['result_header']->payment_bank_charge : 0;
+						// Form non-PO, Ditanggung Penerima: Payment Bank = total payment - payment bank charge.
+						// Tanpa kolom baru, mode dikenali dari header: bank_charge = 0 dengan payment_bank_charge > 0
+						// (Ditanggung Perusahaan menyimpan bank_charge = payment_bank_charge).
+						$potong_admin_penerima = 0;
+						if ($header_paid !== null && empty($jalur_po_view)) {
+							if (isset($header_paid->admin_ditanggung) && $header_paid->admin_ditanggung !== null && $header_paid->admin_ditanggung !== '') {
+								$is_penerima_view = ($header_paid->admin_ditanggung === 'penerima');
+							} else {
+								$is_penerima_view = ((float) $header_paid->payment_bank_charge > 0 && (float) $header_paid->bank_charge == 0);
+							}
+							if ($is_penerima_view) {
+								$potong_admin_penerima = (float) $header_paid->payment_bank_charge;
+							}
+						}
+						$kontrol_view = $payment_bank_header - ($total_payment - $potong_admin_penerima);
+						if (abs($kontrol_view) < 0.01) {
+							$kontrol_view = 0;
+						}
 						?>
-						<td class="text-right kontrol_col"><?= number_format($results['result_header']->payment_bank - ($total_payment - $potong_admin_penerima), 2) ?></td>
+						<td class="text-right kontrol_col"><?= number_format($kontrol_view, 2) ?></td>
 					</tr>
 				</tbody>
 			</table>
@@ -332,7 +353,7 @@ foreach ($results['result_payment'] as $item) {
 			<input type="hidden" name="total_payment" class="total_payment" value="<?= $total_payment ?>">
 			<input type="hidden" name="total_ppn" class="total_ppn" value="<?= $total_ppn ?>">
 			<input type="hidden" name="total_payment_bank" class="total_payment_bank" value="<?= $total_payment_bank ?>">
-			<input type="hidden" name="kontrol" class="kontrol" value="<?= ($results['result_header']->payment_bank - $total_payment - $results['bank_charge'] - $total_ppn + $total_pph) ?>">
+			<input type="hidden" name="kontrol" class="kontrol" value="<?= $kontrol_view ?>">
 
 			<div class="col-md-4">
 				<?php

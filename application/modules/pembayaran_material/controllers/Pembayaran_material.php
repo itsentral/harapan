@@ -1018,7 +1018,10 @@ class Pembayaran_material extends Admin_Controller
 			'list_supplier' => $get_supplier,
 			'list_bank' => $get_bank,
 			'list_mata_uang' => $get_mata_uang,
-			'bank_charge' => $bank_charge
+			'bank_charge' => $bank_charge,
+			// Header pembayaran sebenarnya (tr_payment_paid): payment_bank, payment_bank_charge, bank_charge
+			// payment_approve.payment_bank hanya berisi nilai per baris dokumen (bukan Payment Bank hasil form)
+			'payment_header' => $get_bank_charge
 		];
 		$this->template->set('results', $data);
 		$this->template->render('view_payment_new');
