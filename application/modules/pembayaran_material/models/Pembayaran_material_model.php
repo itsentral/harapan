@@ -350,24 +350,14 @@ class Pembayaran_material_model extends BF_Model
 		}
 
 		$error_pc    = [];  // dokumen petty cash yang COA petty cash-nya belum diisi
-		$ppn_pending = 0;   // PPN item berjalan yang masih harus dikurangkan dari debit biaya/hutang
+		$ppn_pending = 0;   // PPN item berjalan (debit biaya/hutang TIDAK dikurangi PPN)
 		$acc_debit   = 0;
 		$acc_kredit  = 0;
 
 		// Helper untuk append baris (7 kolom konsisten)
-		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar, &$ppn_pending, &$acc_debit, &$acc_kredit) {
+		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar, &$acc_debit, &$acc_kredit) {
 			$debit  = (float) $debit;
 			$kredit = (float) $kredit;
-
-			// Debit biaya/hutang = nilai dokumen dikurangi PPN (PPN dijurnal di baris sendiri)
-			if ($debit > 0 && $ppn_pending > 0) {
-				$potong       = min($debit, $ppn_pending);
-				$debit       -= $potong;
-				$ppn_pending -= $potong;
-				if ($debit <= 0) {
-					return;
-				}
-			}
 
 			$acc_debit  += $debit;
 			$acc_kredit += $kredit;
