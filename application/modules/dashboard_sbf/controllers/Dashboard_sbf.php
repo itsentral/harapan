@@ -92,23 +92,24 @@ class Dashboard_sbf extends Admin_Controller
         $order_now  = $orders[$key_sel] ?? 0;
         $order_prev = $orders[$key_prev] ?? 0;
         $tagih_now  = $tertagih[$key_sel] ?? $kosong;
-        $tagih_prev = $tertagih[$key_prev] ?? $kosong;
 
-        // Collection rate = tertagih bulan itu / (piutang awal bulan + penjualan bulan itu).
-        // Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan tersebut,
-        // sehingga pembilang dan penyebut berada di basis yang sama.
-        $awal_sel  = (clone $sel)->modify('-1 day')->format('Y-m-d');
-        $prev_sel  = (clone $sel)->modify('first day of previous month');
-        $awal_prev = (clone $prev_sel)->modify('-1 day')->format('Y-m-d');
+        // Collection rate = Realisasi Tagihan / Target Tagihan bulan itu, yaitu pencapaian
+        // terhadap tagihan yang memang jatuh tempo pada bulan tersebut (termasuk tunggakan
+        // bulan sebelumnya yang belum lunas) - BUKAN terhadap seluruh piutang.
+        // Target & realisasi memakai definisi yang sama persis dengan modul
+        // Report Target Penagihan vs Realisasi Tagihan, supaya angkanya tidak berbeda.
+        $prev_sel   = (clone $sel)->modify('first day of previous month');
+        $bulan_prev = (int) $prev_sel->format('n');
+        $tahun_prev = (int) $prev_sel->format('Y');
 
-        $piutang_awal      = $m->get_piutang_posisi($awal_sel);
-        $piutang_awal_prev = $m->get_piutang_posisi($awal_prev);
+        $target_tagihan    = $m->get_target_tagihan($bulan, $tahun);
+        $realisasi_tagihan = $m->get_realisasi_tagihan($bulan, $tahun);
 
-        $basis      = $piutang_awal + $jual_now;
-        $basis_prev = $piutang_awal_prev + $jual_prev;
+        $target_prev    = $m->get_target_tagihan($bulan_prev, $tahun_prev);
+        $realisasi_prev = $m->get_realisasi_tagihan($bulan_prev, $tahun_prev);
 
-        $cr      = $basis > 0 ? round($tagih_now['total'] / $basis * 100, 1) : null;
-        $cr_prev = $basis_prev > 0 ? round($tagih_prev['total'] / $basis_prev * 100, 1) : null;
+        $cr      = $target_tagihan > 0 ? round($realisasi_tagihan / $target_tagihan * 100, 1) : null;
+        $cr_prev = $target_prev > 0 ? round($realisasi_prev / $target_prev * 100, 1) : null;
 
         // Bulan berjalan belum selesai, jadi rasionya tidak sebanding dengan bulan penuh.
         $berjalan = ($tahun === (int) date('Y') && $bulan === (int) date('n'));
@@ -127,8 +128,8 @@ class Dashboard_sbf extends Admin_Controller
                 'tertagih'         => $tagih_now['total'],
                 'tertagih_kohort'  => $tagih_now['kohort'],
                 'tertagih_lama'    => $tagih_now['tunggakan'],
-                'piutang_awal'     => $piutang_awal,
-                'cr_basis'         => $basis,
+                'target_tagihan'   => $target_tagihan,
+                'realisasi_tagihan' => $realisasi_tagihan,
                 'collection_rate'  => $cr,
                 'collection_rate_prev' => $cr_prev,
                 'periode_berjalan' => $berjalan,

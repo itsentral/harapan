@@ -443,7 +443,10 @@
                     <ul class="def-list">
                         <li>Penjualan dihitung dari <b>tanggal kirim</b> invoice, <b>sudah termasuk PPN</b>. Invoice yang dibuang hanya yang dibatalkan penuh; invoice ber-<b>Credit Note</b> tetap dihitung tetapi nilainya <b>sudah dikurangi CN</b>-nya, sehingga CN penuh otomatis bernilai nol dan CN sebagian menyisakan nilai bersihnya. Rumus ini dipakai sama persis di Report Penjualan, Report Penjualan HPP, Margin Achievement, dan Report Penagihan.</li>
                         <li><b>Tertagih</b> = seluruh pelunasan yang tercatat pada bulan tersebut (pembayaran + CN + pembulatan), berdasarkan tanggal pembayaran. Angkanya mencakup pelunasan invoice bulan berjalan <i>maupun</i> tagihan bulan-bulan sebelumnya; rinciannya muncul saat kursor diarahkan ke kartu Collection Rate.</li>
-                        <li><b>Collection rate</b> = tertagih bulan ini / (<b>piutang awal bulan</b> + penjualan bulan ini). Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan itu, jadi pembilang dan penyebut berada di basis yang sama dan rasionya wajar di bawah 100%. Perbandingannya memakai selisih <b>poin persentase</b> terhadap bulan lalu. Pada bulan yang masih berjalan rasionya belum sebanding dengan bulan penuh, sehingga kartunya sengaja tidak diberi warna penilaian.</li>
+                        <li><b>Collection rate</b> = <b>Realisasi Tagihan</b> bulan ini / <b>Target Tagihan</b> bulan ini, yaitu pencapaian terhadap target penagihan bulan berjalan &mdash; <i>bukan</i> terhadap total piutang. Angkanya memakai definisi yang sama persis dengan menu <b>Report Target Penagihan vs Realisasi Tagihan</b>, jadi bisa dicocokkan langsung ke report tersebut.</li>
+                        <li><b>Target Tagihan</b> = sisa tagihan atas invoice yang <b>jatuh temponya sampai akhir bulan ini</b> (termasuk tunggakan bulan-bulan sebelumnya yang belum lunas), dihitung pada posisi <b>awal bulan</b>. Invoice dengan Term of Payment <b>COD</b> dan <b>Cash Before Delivery</b> tidak masuk target, begitu juga invoice yang dibatalkan. Pembayaran dan Credit Note yang sudah masuk sebelum bulan ini mengurangi target.</li>
+                        <li><b>Realisasi Tagihan</b> = pembayaran yang diterima pada bulan tersebut berdasarkan tanggal pembayaran, atas invoice yang pelanggannya punya sales. Karena cakupannya mengikuti report penagihan, angkanya bisa sedikit berbeda dari kartu <b>Tertagih</b> yang dihitung company-wide.</li>
+                        <li>Pada bulan yang masih berjalan, rasionya belum sebanding dengan bulan penuh sehingga kartunya sengaja <b>tidak diberi warna penilaian</b>. Untuk bulan yang sudah selesai: hijau &ge; 90%, kuning 70&ndash;90%, merah &lt; 70%.</li>
                         <li>Angka-angka bulanan selalu memenuhi: <b>piutang awal + penjualan &minus; tertagih = piutang akhir</b>. Credit Note tidak muncul sebagai suku tersendiri karena sudah ikut mengurangi angka Penjualan. Identitas ini bisa dipakai untuk mengecek kewajaran angka.</li>
                         <li>Piutang dan aging adalah posisi <b>per hari ini</b> (tidak ikut filter bulan). Umur dihitung dari hari lewat jatuh tempo.</li>
                         <li>Total piutang dan aging memakai rumus Report Late &amp; Bad Debt per Sales, tetapi dihitung <b>company-wide</b>: invoice dari pelanggan yang belum punya sales tetap ikut dihitung dan dilabeli &quot;Tanpa Sales&quot;, supaya tidak ada piutang yang hilang dari total. Jatuh tempo diambil dari invoice; invoice tanpa jatuh tempo dianggap belum jatuh tempo.</li>
@@ -606,9 +609,11 @@
         }
 
         /*
-         * Collection rate = tertagih / (piutang awal bulan + penjualan bulan ini).
-         * Penyebutnya adalah seluruh tagihan yang tersedia untuk ditagih pada bulan itu,
-         * jadi angkanya wajar di bawah 100% dan bisa dibandingkan antar bulan.
+         * Collection rate = Realisasi Tagihan / Target Tagihan bulan ini.
+         * Target = tagihan yang jatuh tempo s/d akhir bulan ini dan belum lunas di awal bulan,
+         * jadi ini pencapaian terhadap target penagihan bulan berjalan - bukan terhadap
+         * seluruh piutang. Definisinya sama persis dengan Report Target Penagihan vs
+         * Realisasi Tagihan, sehingga angkanya bisa dicocokkan langsung ke report itu.
          */
         function renderCollectionRate(k) {
             var $box = $('#kpi-cr-box').removeClass('good warn bad');
@@ -616,7 +621,7 @@
 
             if (k.collection_rate === null) {
                 $('#kpi-cr').text('-');
-                $sub.text('Belum ada tagihan pada periode ini');
+                $sub.text('Belum ada target tagihan pada periode ini');
                 $('#kpi-cr-sub2').html('&nbsp;');
                 $box.removeAttr('title');
                 return;
@@ -627,26 +632,26 @@
             if (k.periode_berjalan) {
                 // Bulan belum selesai, belum sebanding dengan bulan penuh - jangan diberi warna nilai.
                 $sub.text('Periode berjalan, hari ' + k.hari_berjalan + ' dari ' + k.hari_total);
-            } else if (k.collection_rate_prev === null) {
-                $sub.text('Tidak ada pembanding bulan lalu');
             } else {
-                var pp = k.collection_rate - k.collection_rate_prev;
-                var naik = pp >= 0;
-                $sub.addClass(naik ? 'up' : 'down')
-                    .text((naik ? '▲ ' : '▼ ') + angka1(Math.abs(pp)) + ' poin vs bulan lalu');
-                $box.addClass(naik ? 'good' : (pp >= -5 ? 'warn' : 'bad'));
+                $sub.addClass(k.collection_rate >= 90 ? 'up' : 'down')
+                    .text(k.collection_rate >= 100 ? 'Target tercapai' :
+                        'Kurang ' + rpShort(k.target_tagihan - k.realisasi_tagihan) + ' dari target');
+                $box.addClass(k.collection_rate >= 90 ? 'good' : (k.collection_rate >= 70 ? 'warn' : 'bad'));
             }
 
-            $('#kpi-cr-sub2').text('Tertagih ' + rpShort(k.tertagih) + ' dari ' + rpShort(k.cr_basis));
+            $('#kpi-cr-sub2').text(rpShort(k.realisasi_tagihan) + ' dari target ' + rpShort(k.target_tagihan));
 
-            $box.attr('title', [
-                'Tertagih ' + rp(k.tertagih),
-                '    invoice bulan ini      : ' + rp(k.tertagih_kohort),
-                '    tagihan bulan sebelumnya: ' + rp(k.tertagih_lama),
-                'Basis tagihan ' + rp(k.cr_basis),
-                '    piutang awal bulan     : ' + rp(k.piutang_awal),
-                '    penjualan bulan ini    : ' + rp(k.penjualan)
-            ].join('\n'));
+            var baris = [
+                'Pencapaian target penagihan bulan ini',
+                '    Realisasi Tagihan : ' + rp(k.realisasi_tagihan),
+                '    Target Tagihan    : ' + rp(k.target_tagihan),
+                '    Selisih           : ' + rp(k.target_tagihan - k.realisasi_tagihan),
+                'Sama dengan menu Report Target Penagihan vs Realisasi Tagihan.'
+            ];
+            if (k.collection_rate_prev !== null) {
+                baris.splice(4, 0, '    Bulan lalu        : ' + angka1(k.collection_rate_prev) + '%');
+            }
+            $box.attr('title', baris.join('\n'));
         }
 
         function renderTrend(t) {

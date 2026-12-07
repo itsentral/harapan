@@ -134,6 +134,96 @@ class Dashboard_sbf_model extends BF_Model
         return $total;
     }
 
+    /* ------------------------------------------------------------------
+     * Target & realisasi penagihan
+     *
+     * Dua method di bawah ini SENGAJA menyalin persis definisi modul
+     * Report Target Penagihan vs Realisasi Tagihan (report_penagihan),
+     * supaya Collection Rate di dashboard sama dengan pencapaian di report itu.
+     * Kalau definisi di report_penagihan berubah, ubah juga di sini.
+     * ------------------------------------------------------------------ */
+
+    /**
+     * Target Tagihan bulan terpilih, company-wide (seluruh sales digabung).
+     *
+     * Replika Report_penagihan::hitung_rekap_target() untuk satu bulan:
+     * - invoice milik sales (employee.department = 2)
+     * - Term of Payment COD (list_help 100) & Cash Before Delivery (95) dikecualikan
+     * - invoice batal penuh (is_cancel = 1) dikecualikan
+     * - hanya invoice yang jatuh tempo <= akhir bulan terpilih (termasuk tunggakan bulan lalu)
+     * - sisa dihitung pada posisi AWAL bulan: pembayaran & Credit Note yang masuk
+     *   sebelum tanggal 1 bulan itu sudah mengurangi target
+     * - hanya sisa > 0 yang menjadi target
+     *
+     * @return float
+     */
+    public function get_target_tagihan($bulan_no, $tahun)
+    {
+        $awal_bulan  = sprintf('%04d-%02d-01', (int) $tahun, (int) $bulan_no);
+        $akhir_bulan = date('Y-m-t', strtotime($awal_bulan));
+
+        $sql = "
+            SELECT COALESCE(SUM(GREATEST(x.sisa, 0)), 0) AS target
+            FROM (
+                SELECT a.grand_total
+                       - COALESCE(bayar.amt, 0)
+                       - COALESCE(cn.amt, 0) AS sisa
+                FROM tr_invoice_sales a
+                INNER JOIN master_customers b ON a.id_customer = b.id_customer
+                INNER JOIN employee c ON b.id_karyawan = c.id
+                LEFT JOIN penawaran pn ON pn.id_penawaran = a.id_penawaran
+                LEFT JOIN (
+                    SELECT pd.no_invoice AS id_invoice,
+                           SUM(pd.total_bayar_idr + COALESCE(pd.total_cn_idr, 0) + COALESCE(pd.pembulatan_idr, 0)) AS amt
+                    FROM tr_invoice_payment_detail pd
+                    INNER JOIN tr_invoice_payment p ON p.kd_pembayaran = pd.kd_pembayaran
+                    WHERE p.tgl_pembayaran < ?
+                    GROUP BY pd.no_invoice
+                ) bayar ON bayar.id_invoice = a.id_invoice
+                LEFT JOIN (
+                    SELECT r.id_invoice, SUM(r.total_harga) AS amt
+                    FROM tr_retur r
+                    WHERE r.jenis_retur = 2 AND r.status = 2 AND r.tgl_retur < ?
+                    GROUP BY r.id_invoice
+                ) cn ON cn.id_invoice = a.id_invoice
+                WHERE c.department = '2'
+                  AND (pn.payment_term IS NULL OR pn.payment_term NOT IN ('100','95'))
+                  AND (a.is_cancel IS NULL OR a.is_cancel <> 1)
+                  AND a.jatuh_tempo IS NOT NULL
+                  AND a.jatuh_tempo <= ?
+            ) x
+        ";
+
+        $row = $this->db->query($sql, [$awal_bulan, $awal_bulan, $akhir_bulan])->row_array();
+        return (float) ($row['target'] ?? 0);
+    }
+
+    /**
+     * Realisasi Tagihan bulan terpilih, company-wide.
+     *
+     * Replika query "Realisasi Tagihan" di Report_penagihan::index():
+     * SUM(total_bayar_idr) berdasarkan tgl_pembayaran, hanya invoice yang
+     * pelanggannya punya sales. Sengaja TIDAK memakai angka "Tertagih" di kartu
+     * sebelah, karena yang ini harus sama persis dengan report penagihan.
+     *
+     * @return float
+     */
+    public function get_realisasi_tagihan($bulan_no, $tahun)
+    {
+        $sql = "
+            SELECT COALESCE(SUM(pd.total_bayar_idr), 0) AS realisasi
+            FROM tr_invoice_payment_detail pd
+            INNER JOIN tr_invoice_payment p ON p.kd_pembayaran = pd.kd_pembayaran
+            INNER JOIN tr_invoice_sales a ON a.id_invoice = pd.no_invoice
+            INNER JOIN master_customers b ON a.id_customer = b.id_customer
+            INNER JOIN employee c ON b.id_karyawan = c.id
+            WHERE YEAR(p.tgl_pembayaran) = ? AND MONTH(p.tgl_pembayaran) = ?
+        ";
+
+        $row = $this->db->query($sql, [(int) $tahun, (int) $bulan_no])->row_array();
+        return (float) ($row['realisasi'] ?? 0);
+    }
+
     /**
      * Ringkasan piutang: total, per bucket aging, dan daftar tabel.
      * Kartu & tabel "jatuh tempo" = Late Debt (15-30 hr), "macet" = Bad Debt (>30 hr),
