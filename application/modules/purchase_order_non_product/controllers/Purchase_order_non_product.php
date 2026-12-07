@@ -1942,7 +1942,7 @@ class Purchase_order_non_product extends Admin_Controller
 		ob_start();
 		$this->auth->restrict($this->managePermission);
 		$id = $this->uri->segment(3);
-		$data['header'] = $this->db->query("SELECT a.*, a.id_suplier, b.nama as nm_supp, b.address as alamat, c.name as country_name, b.contact as nm_pic, b.telp as hp, b.email as email_pic, b.fax FROM tr_purchase_order as a LEFT JOIN material_planning_base_on_produksi x ON x.po_number = a.no_po LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier LEFT JOIN country_all c ON c.iso3 = b.id_country WHERE a.no_po = '" . $id . "' ")->result();
+		$data['header'] = $this->db->query("SELECT a.*, a.id_suplier, b.nama as nm_supp, b.address as alamat, c.name as country_name, b.contact as nm_pic, b.telp as hp, b.email as email_pic, b.fax, l.name as top FROM tr_purchase_order_non_product as a LEFT JOIN material_planning_base_on_produksi x ON x.po_number = a.no_po LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier LEFT JOIN country_all c ON c.iso3 = b.id_country LEFT JOIN list_help l ON l.id = a.term WHERE a.no_po = '" . $id . "' ")->result();
 		// print_r($data['header'][0]->tipe);
 		// exit;
 		$tipe_po = strtolower(str_replace('_', ' ', trim((string) $data['header'][0]->tipe)));
@@ -2037,7 +2037,7 @@ class Purchase_order_non_product extends Admin_Controller
 			// exit;
 		} else {
 			$data['detail']  = $this->db->query("SELECT a.*, 
-				a.namamaterial as nama, IF(b.code IS NULL OR b.code = '', e.id_stock, b.code), IF(b.konversi IS NULL, 1, b.konversi), c.code as satuan, d.code as satuan_packing FROM dt_trans_po_non_product a 
+				a.namamaterial as nama, IF(b.code IS NULL OR b.code = '', e.id_stock, b.code) as code, IF(b.konversi IS NULL, 1, b.konversi) as konversi, COALESCE(c.code, f.code) as satuan, d.code as satuan_packing FROM dt_trans_po_non_product a 
 			LEFT JOIN new_inventory_4 b ON b.code_lv4 = a.idmaterial OR b.id = a.idmaterial
 			LEFT JOIN ms_satuan c ON c.id = b.id_unit
 			LEFT JOIN ms_satuan d ON d.id = b.id_unit_packing
@@ -2116,21 +2116,10 @@ class Purchase_order_non_product extends Admin_Controller
 
 		$data['nm_depart'] = $nm_depart;
 
-		$this->load->view('print2', $data);
-		$html = ob_get_contents();
-
-		require_once('./assets/html2pdf/html2pdf/html2pdf.class.php');
-		$html2pdf = new HTML2PDF('P', 'A4', 'en', true, 'UTF-8', array(10, 5, 10, 5));
-		$html2pdf->pdf->SetDisplayMode('fullpage');
-		$html = ob_get_contents();
-
-		$html2pdf->WriteHTML($html);
-
+		// Format cetakan mengikuti purchase_order/print_po (view lama print2 tidak dihapus)
 		ob_end_clean();
-		$html2pdf->Output('Purchase Order.pdf', 'I');
-
-		// $this->template->title('Testing');
-		// $this->template->render('print2');
+		$this->load->helper('po');
+		$this->load->view('print_po_non_product', $data);
 	}
 
 	public function PrintH3($id)

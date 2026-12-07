@@ -238,7 +238,8 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 
 													$get_trans_po = $this->db->get_where('dt_trans_po', ['idpr' => $value->id])->num_rows();
 
-													$get_qty_all_po = $this->db->query("SELECT IF(SUM(a.qty) IS NOT NULL, SUM(a.qty), 0) AS qty_all_po FROM dt_trans_po a WHERE a.idpr = '" . $value->id . "'")->row();
+													$filter_tipe_po = ($value->tipe_pr == '') ? "(a.tipe IS NULL OR a.tipe = '')" : "a.tipe = '" . $this->db->escape_str($value->tipe_pr) . "'";
+													$get_qty_all_po = $this->db->query("SELECT IF(SUM(a.qty) IS NOT NULL, SUM(a.qty), 0) AS qty_all_po FROM dt_trans_po_non_product a WHERE a.idpr = '" . $value->id . "' AND " . $filter_tipe_po)->row();
 
 													// echo '<tr><td>' . $value->nm_material . '</td></tr>';
 

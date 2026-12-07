@@ -201,6 +201,30 @@
                             LEFT JOIN warehouse_adjustment e ON e.kode_trans = a.kode_trans
                         WHERE
                             a.kode_trans = '" . $id_incoming . "' AND e.category = 'incoming stok'
+                            AND NOT EXISTS (SELECT 1 FROM dt_trans_po_non_product x WHERE x.id = a.no_ipp AND FIND_IN_SET(x.no_po, REPLACE(e.no_ipp, ' ', '')))
+                        GROUP BY a.id
+
+                        UNION ALL
+
+                        SELECT 
+                            a.qty_oke as qty_order,
+                            b.qty as qty_po,
+                            b.hargasatuan as hargasatuan,
+                            c.no_surat as no_surat,
+                            IF(e.category = 'incoming stok', d.stock_name, b.namamaterial) as nm_material
+                        FROM
+                            warehouse_adjustment_detail a
+                            JOIN warehouse_adjustment e ON e.kode_trans = a.kode_trans
+                            JOIN dt_trans_po_non_product b ON (
+                                (e.category = 'incoming stok' AND b.id = a.no_ipp AND FIND_IN_SET(b.no_po, REPLACE(e.no_ipp, ' ', '')))
+                                OR
+                                (e.category = 'incoming non rutin' AND b.id = a.id_po_detail
+                                    AND b.no_po IN (SELECT p.no_po FROM tr_purchase_order_non_product p WHERE p.no_surat = a.no_ipp))
+                            )
+                            LEFT JOIN tr_purchase_order_non_product c ON c.no_po = b.no_po
+                            LEFT JOIN accessories d ON d.id = a.id_material 
+                        WHERE
+                            a.kode_trans = '" . $id_incoming . "' AND e.category IN ('incoming stok', 'incoming non rutin')
                         GROUP BY a.id
 
                         UNION ALL
@@ -218,6 +242,7 @@
                             LEFT JOIN rutin_non_planning_detail d ON d.id = a.id_material
                         WHERE
                             a.kode_trans = '" . $id_incoming . "' AND b.category = 'incoming non rutin'
+                            AND NOT EXISTS (SELECT 1 FROM tr_purchase_order_non_product p WHERE p.no_surat = a.no_ipp)
                         GROUP BY a.id
 
                         UNION ALL
