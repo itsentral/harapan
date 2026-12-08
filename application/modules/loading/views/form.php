@@ -1,7 +1,7 @@
 <?php
 $isConfirm = (isset($mode) && $mode == 'confirm_qty');
 $isConfirmBerat = (isset($mode) && $mode == 'confirm_berat');
-$isApproval = (isset($mode) && $mode == 'approval');
+$isApproval = (isset($mode) && $mode == 'approval'); $showCancelSisa = false; // ganti true untuk menampilkan fitur cancel sisa SPK
 ?>
 <link rel="stylesheet" href="<?= base_url('assets/plugins/datatables/dataTables.bootstrap.css') ?>">
 
@@ -263,6 +263,7 @@ $isApproval = (isset($mode) && $mode == 'approval');
                                 <th hidden></th>
                                 <th hidden></th>
                                 <th></th>
+                                <?php if ($showCancelSisa) : ?><th></th><?php endif; ?>
                             </tr>
                         </thead>
                         <tbody></tbody>
@@ -436,7 +437,7 @@ $isApproval = (isset($mode) && $mode == 'approval');
                         if (item.no_delivery !== currentSpk) {
                             html += `
                                     <tr class="spk-header" data-spk="${item.no_delivery}" style="background-color:#f0f0f0; font-weight:bold;">
-                                        <td colspan="8">No SPK : ${item.no_delivery} / Sales : ${item.nama_sales} ${notesHtml}</td>
+                                        <td colspan="<?= $showCancelSisa ? 9 : 8 ?>">No SPK : ${item.no_delivery} / Sales : ${item.nama_sales} ${notesHtml}</td>
                                     </tr>
                                 `;
                             currentSpk = item.no_delivery;
@@ -455,6 +456,9 @@ $isApproval = (isset($mode) && $mode == 'approval');
                                     <td class="text-center">
                                         <input type="checkbox" class="select-row" data-item='${JSON.stringify(item)}'>
                                     </td>
+                                    <?php if ($showCancelSisa) : ?><td class="text-center">
+                                        <button type="button" class="btn btn-danger btn-sm cancel-sisa-spk" data-id="${item.id}" data-sisa="${item.qty_belum_muat}" title="Cancel sisa qty (tutup permanen)"><i class="fa fa-ban"></i></button>
+                                    </td><?php endif; ?>
                                 </tr>
                             `;
                     });
@@ -533,6 +537,71 @@ $isApproval = (isset($mode) && $mode == 'approval');
 
             hitungTotalBerat();
             $('#modalSpk').modal('hide');
+        });
+
+        // Cancel sisa qty (tutup permanen) dari dalam modal Detail SPK Delivery
+        $(document).on('click', '.cancel-sisa-spk', function() {
+            const $btn = $(this);
+            const id = $btn.data('id');
+            const sisa = $btn.data('sisa');
+            const $row = $btn.closest('tr');
+
+            swal({
+                title: "Cancel sisa qty?",
+                text: "Sisa " + sisa + " akan ditutup permanen dan tidak muncul lagi di list. Tindakan ini tidak bisa dibatalkan.",
+                type: "warning",
+                showCancelButton: true,
+                confirmButtonClass: "btn-danger",
+                confirmButtonText: "Ya, Cancel sisa!",
+                cancelButtonText: "Batal",
+                closeOnConfirm: false,
+                closeOnCancel: true
+            }, function(isConfirm) {
+                if (!isConfirm) return;
+
+                $.ajax({
+                    url: siteurl + 'loading/cancel_sisa_spk',
+                    type: 'POST',
+                    data: {
+                        id
+                    },
+                    success: function(res) {
+                        try {
+                            const response = JSON.parse(res);
+                            if (response.status === 1) {
+                                swal({
+                                    title: "Sukses!",
+                                    text: response.pesan,
+                                    type: "success",
+                                    timer: 2000,
+                                    showConfirmButton: false
+                                });
+                                // Hapus baris dari modal langsung
+                                $row.remove();
+                            } else {
+                                swal({
+                                    title: "Gagal!",
+                                    text: response.pesan || "Terjadi kesalahan.",
+                                    type: "error"
+                                });
+                            }
+                        } catch (e) {
+                            swal({
+                                title: "Error!",
+                                text: "Respon server tidak valid.",
+                                type: "error"
+                            });
+                        }
+                    },
+                    error: function() {
+                        swal({
+                            title: "Error!",
+                            text: "Gagal terhubung ke server.",
+                            type: "error"
+                        });
+                    }
+                });
+            });
         });
 
         //Hapus bariss

@@ -393,6 +393,60 @@ class Loading extends Admin_Controller
         echo json_encode($data);
     }
 
+    /**
+     * Cancel sisa qty yang belum dimuat untuk 1 baris SPK Delivery Detail.
+     * Sisa (qty_belum_muat) ditutup permanen: di-set 0 dan dicatat ke qty_cancel.
+     * Tidak menyentuh sales_order_detail maupun status header SO/SPK.
+     */
+    public function cancel_sisa_spk()
+    {
+        $this->auth->restrict($this->managePermission);
+
+        $id = $this->input->post('id', TRUE); // id = spk_delivery_detail.id
+
+        if (!$id) {
+            echo json_encode(['status' => 0, 'pesan' => 'ID tidak ditemukan']);
+            return;
+        }
+
+        $spk = $this->db->get_where('spk_delivery_detail', ['id' => $id])->row_array();
+        if (!$spk) {
+            echo json_encode(['status' => 0, 'pesan' => 'Detail SPK tidak ditemukan']);
+            return;
+        }
+
+        $sisa = (int)$spk['qty_belum_muat'];
+        if ($sisa <= 0) {
+            echo json_encode(['status' => 0, 'pesan' => 'Tidak ada sisa yang bisa dibatalkan']);
+            return;
+        }
+
+        $this->db->trans_begin();
+
+        // Akumulasikan ke qty_cancel (jaga-jaga kalau pernah dibatalkan sebagian sebelumnya)
+        $qty_cancel_baru = (int)$spk['qty_cancel'] + $sisa;
+
+        $this->db->update(
+            'spk_delivery_detail',
+            [
+                'qty_belum_muat' => 0,
+                'qty_cancel'     => $qty_cancel_baru,
+                'cancelled_by'   => $this->auth->user_id(),
+                'cancelled_at'   => date('Y-m-d H:i:s'),
+            ],
+            ['id' => $id]
+        );
+
+        if ($this->db->trans_status() === FALSE) {
+            $this->db->trans_rollback();
+            echo json_encode(['status' => 0, 'pesan' => 'Gagal membatalkan sisa SPK']);
+        } else {
+            $this->db->trans_commit();
+            history("Cancel Sisa SPK Delivery Detail ID: " . $id . " (No SPK: " . $spk['no_delivery'] . ", qty dibatalkan: " . $sisa . ")");
+            echo json_encode(['status' => 1, 'pesan' => 'Sisa qty berhasil dibatalkan.']);
+        }
+    }
+
 
     public function save()
     {
@@ -453,6 +507,9 @@ class Loading extends Admin_Controller
                 if ($spk_old) {
                     $restored_belum_muat = (int)$spk_old['qty_belum_muat'] + (int)$old['qty_muat'];
                     $restored_qty_muat   = max(0, (int)$spk_old['qty_muat'] - (int)$old['qty_muat']);
+                    // Jangan hidupkan kembali qty yang sudah dibatalkan permanen (qty_cancel)
+                    $batas_atas = max(0, (int)$spk_old['qty_spk'] - (int)$spk_old['qty_cancel']);
+                    $restored_belum_muat = min($restored_belum_muat, $batas_atas);
                     $this->db->update(
                         'spk_delivery_detail',
                         ['qty_belum_muat' => $restored_belum_muat, 'qty_muat' => $restored_qty_muat],
@@ -569,8 +626,9 @@ class Loading extends Admin_Controller
             if ($spk_old) {
                 $restored_belum_muat = (int)$spk_old['qty_belum_muat'] + (int)$old['qty_muat'];
                 $restored_qty_muat   = max(0, (int)$spk_old['qty_muat'] - (int)$old['qty_muat']);
-                // Pastikan tidak melebihi qty_spk
-                $restored_belum_muat = min($restored_belum_muat, (int)$spk_old['qty_spk']);
+                // Pastikan tidak melebihi qty_spk dikurangi qty yang sudah dibatalkan permanen
+                $batas_atas = max(0, (int)$spk_old['qty_spk'] - (int)$spk_old['qty_cancel']);
+                $restored_belum_muat = min($restored_belum_muat, $batas_atas);
                 $this->db->update(
                     'spk_delivery_detail',
                     ['qty_belum_muat' => $restored_belum_muat, 'qty_muat' => $restored_qty_muat],
@@ -906,8 +964,8 @@ class Loading extends Admin_Controller
                 $qty_belum_muat_baru = (int)$spk_detail['qty_belum_muat'] + $qty_muat;
                 $qty_muat_baru       = max(0, (int)$spk_detail['qty_muat'] - $qty_muat);
 
-                // Pastikan tidak melebihi qty_spk
-                $qty_belum_muat_baru = min($qty_belum_muat_baru, (int)$spk_detail['qty_spk']);
+                // Pastikan tidak melebihi qty_spk dikurangi qty yang sudah dibatalkan permanen
+                $qty_belum_muat_baru = min($qty_belum_muat_baru, max(0, (int)$spk_detail['qty_spk'] - (int)$spk_detail['qty_cancel']));
 
                 $this->db->update(
                     'spk_delivery_detail',
