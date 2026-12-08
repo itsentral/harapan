@@ -20,6 +20,15 @@ class Expense extends Admin_Controller
 	protected $managePermission = 'Expense.Manage';
 	protected $deletePermission = 'Expense.Delete';
 
+	/*
+	 * Batas id tr_kasbon alur lama (KS-2026-00085, id 86).
+	 * Kasbon sampai id ini dijurnal langsung ke COA biaya saat pembayaran
+	 * (Dr Biaya / Cr Bank), jadi biayanya sudah diakui dan tidak perlu
+	 * pertanggungjawaban. Kalau dipertanggungjawabkan lewat Expense Report,
+	 * biayanya akan terbentuk dua kali.
+	 */
+	const KASBON_ID_ALUR_LAMA = 86;
+
 	protected $status;
 
 	public function __construct()
@@ -1357,6 +1366,7 @@ class Expense extends Admin_Controller
 			"SELECT a.id, a.no_doc, a.tgl_doc, a.keperluan, a.keterangan, a.jumlah_kasbon
 			FROM tr_kasbon a
 			WHERE a.status = 3
+			AND a.id > " . self::KASBON_ID_ALUR_LAMA . "
 			AND EXISTS (SELECT 1 FROM tr_pr_detail_kasbon pd WHERE pd.id_kasbon = a.no_doc)
 			AND NOT EXISTS (
 				SELECT 1 FROM tr_expense_detail aa
