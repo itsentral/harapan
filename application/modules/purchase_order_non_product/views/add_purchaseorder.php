@@ -238,7 +238,8 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 
 													$get_trans_po = $this->db->get_where('dt_trans_po', ['idpr' => $value->id])->num_rows();
 
-													$get_qty_all_po = $this->db->query("SELECT IF(SUM(a.qty) IS NOT NULL, SUM(a.qty), 0) AS qty_all_po FROM dt_trans_po a WHERE a.idpr = '" . $value->id . "'")->row();
+													$filter_tipe_po = ($value->tipe_pr == '') ? "(a.tipe IS NULL OR a.tipe = '')" : "a.tipe = '" . $this->db->escape_str($value->tipe_pr) . "'";
+													$get_qty_all_po = $this->db->query("SELECT IF(SUM(a.qty) IS NOT NULL, SUM(a.qty), 0) AS qty_all_po FROM dt_trans_po_non_product a WHERE a.idpr = '" . $value->id . "' AND " . $filter_tipe_po)->row();
 
 													// echo '<tr><td>' . $value->nm_material . '</td></tr>';
 
@@ -1050,6 +1051,12 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 			subtotal = subtotal.split(',').join('');
 			subtotal = parseFloat(subtotal);
 		}
+		// Dasar TOP tanpa biaya kirim: biaya kirim ditagih proporsional di Receive Invoice Incoming
+		var kirim_top = $('#kirim').val();
+		kirim_top = (kirim_top == '' || kirim_top == null) ? 0 : parseFloat(kirim_top.split(',').join(''));
+		if (!isNaN(kirim_top)) {
+			subtotal = subtotal - kirim_top;
+		}
 
 		var progress = $(this).val();
 		if (progress == '' || progress == null) {
@@ -1075,6 +1082,12 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 		} else {
 			subtotal = subtotal.split(',').join('');
 			subtotal = parseFloat(subtotal);
+		}
+		// Dasar TOP tanpa biaya kirim: biaya kirim ditagih proporsional di Receive Invoice Incoming
+		var kirim_top = $('#kirim').val();
+		kirim_top = (kirim_top == '' || kirim_top == null) ? 0 : parseFloat(kirim_top.split(',').join(''));
+		if (!isNaN(kirim_top)) {
+			subtotal = subtotal - kirim_top;
 		}
 
 		var nilai_top = $(this).val();

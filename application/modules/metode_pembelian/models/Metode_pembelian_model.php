@@ -954,6 +954,12 @@ class Metode_pembelian_model extends BF_Model
 		$jenis_pembelian = $data['jenis_pembelian'];
 		$category		= $data['category'];
 
+		if ($jenis_pembelian == 'cash') {
+			// Cash / Direct Payment: langsung dicatat ke tr_pr_non_po (tanpa approval), lalu muncul di Request Payment
+			$this->save_cash_pr($data);
+			return;
+		}
+
 		if ($jenis_pembelian == 'po') {
 			$kode_jenis_pembelian = '1';
 		} else {
@@ -1016,6 +1022,175 @@ class Metode_pembelian_model extends BF_Model
 		}
 
 		echo json_encode($Arr_Kembali);
+	}
+
+	/**
+	 * Metode pembelian Cash / Direct Payment (metode_pembelian = '3').
+	 * Setiap PR yang dicentang dicatat ke tr_pr_non_po dengan sts '1' (siap diajukan di Request Payment),
+	 * tanpa approval tambahan. Kategori PR Product tidak diproses (sama dengan sendigs_finance).
+	 */
+	private function save_cash_pr($data)
+	{
+		$kode_jenis_pembelian = '3';
+		$userId = $this->auth->user_id();
+		$list_pr = (!empty($data['check']) && is_array($data['check'])) ? $data['check'] : [];
+
+		if (empty($list_pr)) {
+			echo json_encode(['pesan' => 'Checklist minimal satu PR !', 'status' => 0]);
+			return;
+		}
+
+		$processed = [];
+		$skipped = [];
+		$dokumen = [];
+
+		$this->db->trans_begin();
+
+		foreach ($list_pr as $no_pr) {
+			$category_pr = isset($data['category_' . $no_pr]) ? $data['category_' . $no_pr] : '';
+
+			$config = $this->get_cash_category_config($category_pr);
+			if (!$config) {
+				$skipped[] = $no_pr;
+				continue;
+			}
+
+			$header = $this->db->get_where($config['table_header'], ['no_pr' => $no_pr])->row();
+			if (empty($header)) {
+				$skipped[] = $no_pr;
+				continue;
+			}
+
+			// PR yang sudah punya metode pembelian tidak boleh diproses ulang
+			if ($header->metode_pembelian !== null && trim((string) $header->metode_pembelian) !== '') {
+				$skipped[] = $no_pr;
+				continue;
+			}
+
+			$check_exists = $this->db->select('id')->get_where('tr_pr_non_po', ['no_pr' => $no_pr, 'jenis_pr' => $config['label']])->num_rows();
+			if ($check_exists > 0) {
+				$skipped[] = $no_pr;
+				continue;
+			}
+
+			$no_non_po = $this->generate_no_pr_cash();
+			if ($no_non_po === '') {
+				$this->db->trans_rollback();
+				echo json_encode(['pesan' => 'Format penomoran cash (ms_generate: format_direct_payment) belum tersedia !', 'status' => 0]);
+				return;
+			}
+
+			$user = $this->db->get_where('users', ['id_user' => $header->created_by])->row();
+
+			$insert = $this->db->insert('tr_pr_non_po', [
+				'no_non_po'    => $no_non_po,
+				'id_pr'        => $header->id,
+				'no_pr'        => $header->no_pr,
+				'jenis_pr'     => $config['label'],
+				'id_pic'       => (!empty($user->id_user)) ? $user->id_user : null,
+				'nm_pic'       => (!empty($user->nm_lengkap)) ? $user->nm_lengkap : 'Unknown',
+				'total_pr'     => $this->get_cash_total_pr($config['label'], $header),
+				'sts'          => '1',
+				'created_by'   => $userId,
+				'created_date' => date('Y-m-d H:i:s')
+			]);
+
+			$update = $this->db->update($config['table_header'], ['metode_pembelian' => $kode_jenis_pembelian], ['no_pr' => $no_pr]);
+
+			if (!$insert || !$update) {
+				$this->db->trans_rollback();
+				echo json_encode(['pesan' => 'Cash PR Grouping failed, please try again later !', 'status' => 0]);
+				return;
+			}
+
+			$processed[] = $no_pr;
+			$dokumen[] = ['no_pr' => $no_pr, 'no_dokumen' => $no_non_po];
+		}
+
+		if (empty($processed) || $this->db->trans_status() === false) {
+			$this->db->trans_rollback();
+			$pesan = 'Cash PR Grouping failed, please try again later !';
+			if (!empty($skipped)) {
+				$pesan = 'Tidak ada PR yang diproses. PR dilewati (kategori Product tidak didukung / sudah diproses): ' . implode(', ', $skipped);
+			}
+			echo json_encode(['pesan' => $pesan, 'status' => 0]);
+			return;
+		}
+
+		$this->db->trans_commit();
+
+		$pesan = 'Cash PR Grouping Success !';
+		if (!empty($skipped)) {
+			$pesan .= ' PR dilewati (kategori Product tidak didukung / sudah diproses): ' . implode(', ', $skipped);
+		}
+		history('Create Cash PR ' . implode(', ', $processed));
+
+		echo json_encode(['pesan' => $pesan, 'status' => 1, 'dokumen' => $dokumen, 'skipped' => $skipped]);
+	}
+
+	private function get_cash_category_config($category)
+	{
+		$map = [
+			'departemen' => ['table_header' => 'rutin_non_planning_header', 'label' => 'pr departemen'],
+			'asset'      => ['table_header' => 'tran_pr_header', 'label' => 'pr asset'],
+			'pr stok'    => ['table_header' => 'material_planning_base_on_produksi', 'label' => 'pr stok'],
+			'stok'       => ['table_header' => 'material_planning_base_on_produksi', 'label' => 'pr stok']
+		];
+
+		return isset($map[$category]) ? $map[$category] : null;
+	}
+
+	private function get_cash_total_pr($label, $header)
+	{
+		$total_pr = 0;
+
+		if ($label == 'pr departemen') {
+			$res = $this->db->select('SUM(qty * harga) as ttl', false)->get_where('rutin_non_planning_detail', ['no_pengajuan' => $header->no_pengajuan])->row();
+			$total_pr = (!empty($res->ttl)) ? $res->ttl : 0;
+		} elseif ($label == 'pr asset') {
+			$res = $this->db->select('SUM(qty * nilai_pr) as ttl', false)->get_where('tran_pr_detail', ['no_pr' => $header->no_pr])->row();
+			$total_pr = (!empty($res->ttl)) ? $res->ttl : 0;
+		} else {
+			$res = $this->db->select('SUM(propose_purchase * price_ref) as ttl', false)->get_where('material_planning_base_on_produksi_detail', ['so_number' => $header->so_number])->row();
+			$total_pr = (!empty($res->ttl)) ? $res->ttl : 0;
+		}
+
+		return $total_pr;
+	}
+
+	/**
+	 * Nomor dokumen cash dari ms_generate (tipe format_direct_payment, format DPM-YEAR-XXXX). Harus dipanggil di dalam transaksi
+	 * karena baris ms_generate dikunci dengan FOR UPDATE.
+	 */
+	private function generate_no_pr_cash($tipe_data = 'format_direct_payment')
+	{
+		$data = $this->db->query('SELECT * FROM ms_generate WHERE tipe = ? FOR UPDATE', [$tipe_data])->row();
+		if (empty($data)) {
+			return '';
+		}
+
+		if (stripos($data->info, 'YEAR') !== false) {
+			if ($data->info3 != date('Y')) {
+				$years = date('Y');
+				$number = 1;
+			} else {
+				$years = $data->info3;
+				$number = ($data->info2 + 1);
+			}
+			$newnumber = sprintf('%0' . $data->info4 . 'd', $number);
+			$newcode = str_ireplace('XXXX', $newnumber, $data->info);
+			$newcode = str_ireplace('YEAR', $years, $newcode);
+			$newdata = ['info2' => $number, 'info3' => $years];
+		} else {
+			$number = ($data->info2 + 1);
+			$newnumber = sprintf('%0' . $data->info4 . 'd', $number);
+			$newcode = str_ireplace('XXXX', $newnumber, $data->info);
+			$newdata = ['info2' => $number];
+		}
+
+		$this->db->update('ms_generate', $newdata, ['tipe' => $tipe_data]);
+
+		return $newcode;
 	}
 
 	public function modal_detail_rfq()

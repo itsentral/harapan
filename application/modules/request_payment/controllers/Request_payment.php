@@ -259,6 +259,13 @@ class Request_payment extends Admin_Controller
 			$data_detail	= $this->db->get_where('tr_direct_payment', ['no_doc' => $get_id->no_doc])->result();
 		}
 
+		// Cash (PR Cash / tr_pr_non_po)
+		if (isset($type) && $type == 'cash') {
+			$data 			= $this->db->get_where('tr_pr_non_po', ['no_non_po' => $get_id->no_doc])->row();
+			// Detail per item PR (bukan satu baris per dokumen)
+			$data_detail	= $this->Request_payment_model->get_cash_items($get_id->no_doc, $get_id->jumlah);
+		}
+
 		// $data_budget 	= $this->All_model->GetComboBudget('', 'EXPENSE', date('Y'));
 		// $data_pc 		= $this->All_model->GetPettyCashCombo();
 
@@ -340,6 +347,13 @@ class Request_payment extends Admin_Controller
 		if (isset($type) && $type == 'direct_payment') {
 			$data 			= $this->db->get_where('tr_direct_payment', ['no_doc' => $get_id->no_doc])->row();
 			$data_detail	= $this->db->get_where('tr_direct_payment', ['no_doc' => $get_id->no_doc])->result();
+		}
+
+		// Cash (PR Cash / tr_pr_non_po)
+		if (isset($type) && $type == 'cash') {
+			$data 			= $this->db->get_where('tr_pr_non_po', ['no_non_po' => $get_id->no_doc])->row();
+			// Detail per item PR (bukan satu baris per dokumen)
+			$data_detail	= $this->Request_payment_model->get_cash_items($get_id->no_doc, $get_id->jumlah);
 		}
 
 		// $data_budget 	= $this->All_model->GetComboBudget('', 'EXPENSE', date('Y'));
@@ -625,6 +639,7 @@ class Request_payment extends Admin_Controller
 		$Id = $this->Request_payment_model->generate_id_payment($kode_bank);
 
 		$ArrDetail 			= [];
+		$kasbon_counted 	= false;
 
 		$n = 0;
 		foreach ($Data['item'] as $detail) {
@@ -635,9 +650,14 @@ class Request_payment extends Admin_Controller
 				$dtl 				= $this->db->get_where('tr_expense_detail', ['id' => $detail['id']])->row();
 				$expense			= $this->db->get_where('tr_expense', ['id' => $Data['id']])->row();
 
+				// Expense dari kasbon dibayar sebesar kurang_bayar SATU kali per dokumen.
+				// Baris item ke-2 dst hanya diupdate statusnya (tidak menambah nilai pembayaran).
+				$kasbon_line_extra = ($expense->id_kasbon != null && !empty($kasbon_counted));
+
 				if ($expense->id_kasbon != null) {
 					$harga = $expense->kurang_bayar;
 					$total = $expense->kurang_bayar;
+					$kasbon_counted = true;
 				} else {
 					$harga = $dtl->harga;
 					$total = $dtl->total_harga;
@@ -645,6 +665,16 @@ class Request_payment extends Admin_Controller
 						$harga = ($dtl->kasbon * -1);
 						$total = ($dtl->kasbon * -1);
 					}
+				}
+
+				if ($kasbon_line_extra) {
+					$updateDetail[] = [
+						'id' 			=> $dtl->id,
+						'status' 		=> '2',
+						'modified_by' 	=> $this->auth->user_name(),
+						'modified_on' 	=> date("Y-m-d h:i:s"),
+					];
+					continue;
 				}
 
 				$ArrDetail[] 		= [
@@ -831,6 +861,48 @@ class Request_payment extends Admin_Controller
 				$Harga[] 		= $nilai;
 			}
 
+			if ($Data['tipe'] == 'cash') {
+				// Cash diproses utuh (semua item PR): rincian dibangun dari data PR di server,
+				// bukan dari input form. Baris form ke-2 dst diabaikan.
+				if ($n > 1) {
+					continue;
+				}
+
+				$dtl = $this->db->get_where('tr_pr_non_po', ['id' => $detail['id'], 'no_non_po' => $Data['no_doc']])->row();
+				if (empty($dtl)) {
+					continue;
+				}
+				$data_request_payment = $this->db->get_where('request_payment', ['no_doc' => $dtl->no_non_po])->row();
+				$jumlah_cash = (!empty($data_request_payment->jumlah)) ? $data_request_payment->jumlah : $dtl->total_pr;
+
+				$items_cash = $this->Request_payment_model->get_cash_items($dtl->no_non_po, $jumlah_cash);
+				$k = 0;
+				foreach ($items_cash as $item_cash) {
+					$k++;
+					$ArrDetail[] 		= [
+						'id' 			=> $this->Request_payment_model->generate_id_detail($k),
+						'payment_id' 	=> $Id,
+						'no_doc' 		=> $dtl->no_non_po,
+						'tgl_doc' 		=> $item_cash->tgl_doc,
+						'deskripsi' 	=> $item_cash->deskripsi,
+						'qty' 			=> '1',
+						'harga' 		=> $item_cash->nilai,
+						'total' 		=> $item_cash->nilai,
+						'keterangan' 	=> $item_cash->deskripsi,
+						'doc_file' 		=> (!empty($data_request_payment->link_doc)) ? $data_request_payment->link_doc : '',
+						'coa' 			=> $item_cash->coa,
+						'created_by' 	=> $this->auth->user_name(),
+						'created_on' 	=> date("Y-m-d h:i:s"),
+					];
+					$Harga[] 		= $item_cash->nilai;
+				}
+
+				$updateDetail[] = [
+					'id' 			=> $dtl->id,
+					'sts' 			=> '3'
+				];
+			}
+
 			$id_detail++;
 		}
 
@@ -980,6 +1052,16 @@ class Request_payment extends Admin_Controller
 				$data_request_payment = $this->db->select('id')->get_where('request_payment', ['no_doc' => $get_kasbon['no_doc']])->row_array();
 
 				$this->db->update('request_payment', ['status' => '2'], ['id' => $data_request_payment['id']]);
+			}
+
+			if ($Data['tipe'] == 'cash') {
+				$this->db->insert_batch('payment_approve_details', $ArrDetail);
+				$this->db->update_batch('tr_pr_non_po', $updateDetail, 'id');
+
+				// Update request_payment
+				$get_cash = $this->db->get_where('tr_pr_non_po', ['id' => $Data['id']])->row_array();
+
+				$this->db->update('request_payment', ['status' => '2'], ['no_doc' => $get_cash['no_non_po'], 'tipe' => 'cash']);
 			}
 		}
 
@@ -1228,6 +1310,60 @@ class Request_payment extends Admin_Controller
 									'keterangan' => $keterangan[$keys],
 									'no_request' => $no_doc[$keys],
 									'debet' => $record->expense,
+									'kredit' => 0,
+									'no_reff' =>  $no_doc[$keys],
+									'jenis_jurnal' => $jenis_jurnal,
+									'nocust' => $nama[$keys]
+								);
+							}
+						}
+						// Expense petty cash: Biaya D / Petty Cash K, lalu Petty Cash D / Bank K
+						$exp_pc = $this->db->select('pettycash')->get_where('tr_expense', ['no_doc' => $no_doc[$keys]])->row();
+						if (!empty($exp_pc) && $exp_pc->pettycash !== null && $exp_pc->pettycash !== '') {
+							$master_pc = $this->db->get_where('ms_petty_cash', ['id' => $exp_pc->pettycash])->row();
+							if (empty($master_pc)) {
+								$master_pc = $this->db->get_where('ms_petty_cash', ['nama' => $exp_pc->pettycash])->row();
+							}
+							$nama_pc = (!empty($master_pc->nama)) ? $master_pc->nama : $exp_pc->pettycash;
+
+							if (empty($master_pc) || empty($master_pc->coa_pettycash)) {
+								$this->db->trans_rollback();
+								echo json_encode([
+									'hasil' => 0,
+									'pesan' => 'COA Petty Cash untuk "' . $nama_pc . '" belum diisi di master Petty Cash (dokumen ' . $no_doc[$keys] . ').'
+								]);
+								return;
+							}
+
+							$biaya_pc = 0;
+							foreach ($rec as $record) {
+								$biaya_pc += ($record->id_kasbon != '') ? -1 * $record->kasbon : $record->expense;
+							}
+
+							if ($biaya_pc > 0) {
+								$det_Jurnaltes1[] = array(
+									'nomor' => $nomor_jurnal,
+									'tanggal' => $payment_date,
+									'tipe' => 'BUK',
+									'no_perkiraan' => $master_pc->coa_pettycash,
+									'keterangan' => 'Pemakaian Petty Cash ' . $nama_pc . ' - ' . $no_doc[$keys],
+									'no_request' => $no_doc[$keys],
+									'debet' => 0,
+									'kredit' => $biaya_pc,
+									'no_reff' =>  $no_doc[$keys],
+									'jenis_jurnal' => $jenis_jurnal,
+									'nocust' => $nama[$keys]
+								);
+							}
+							if ($bank_nilai[$keys] > 0) {
+								$det_Jurnaltes1[] = array(
+									'nomor' => $nomor_jurnal,
+									'tanggal' => $payment_date,
+									'tipe' => 'BUK',
+									'no_perkiraan' => $master_pc->coa_pettycash,
+									'keterangan' => 'Pengisian Petty Cash ' . $nama_pc . ' - ' . $no_doc[$keys],
+									'no_request' => $no_doc[$keys],
+									'debet' => $bank_nilai[$keys],
 									'kredit' => 0,
 									'no_reff' =>  $no_doc[$keys],
 									'jenis_jurnal' => $jenis_jurnal,
@@ -1600,6 +1736,75 @@ class Request_payment extends Admin_Controller
 		$this->template->render('list_return_approval');
 	}
 
+	// Halaman review pengembalian expense (lihat data + informasi jurnal sebelum approve / reject)
+	public function view_return_approval($id = '')
+	{
+		$this->db->select('a.*, b.nama as nama_bank');
+		$this->db->from('tr_pengembalian_expense a');
+		$this->db->join(DBACC . '.coa_master b', 'b.no_perkiraan = a.transfer_coa_bank', 'left');
+		$this->db->where('a.id', $id);
+		$return = $this->db->get()->row();
+		if (empty($return)) {
+			show_404();
+		}
+
+		$expense = $this->db->get_where('tr_expense', ['no_doc' => $return->no_doc])->row();
+		$details = !empty($expense) ? $this->db->get_where('tr_expense_detail', ['no_doc' => $expense->no_doc])->result() : [];
+
+		$total_kasbon = 0;
+		$total_expense = 0;
+		foreach ($details as $detail) {
+			$total_kasbon += (float) $detail->kasbon;
+			$total_expense += (float) $detail->expense;
+		}
+		$lebih = round($total_kasbon - $total_expense, 2);
+		if ($lebih <= 0 && !empty($expense) && (float) $expense->lebih_bayar > 0) {
+			$lebih = (float) $expense->lebih_bayar;
+		}
+		$lebih = max($lebih, 0);
+
+		$nama_pelapor = '-';
+		$dept_name = '-';
+		if (!empty($expense)) {
+			$user = $this->db->get_where('users', ['username' => $expense->nama])->row();
+			$nama_pelapor = !empty($user) && !empty($user->nm_lengkap) ? $user->nm_lengkap : $expense->nama;
+			$dept = $this->db->get_where('ms_department', ['id' => $expense->departement])->row();
+			$dept_name = !empty($dept) ? strtoupper($dept->nama) : (string) $expense->departement;
+		}
+
+		// Informasi jurnal: hanya Expense Report kasbon (dokumen lama dan jalur petty cash tidak dijurnal)
+		$this->load->library('expense_jurnal');
+		$jurnal_lines = [];
+		$jurnal_error = '';
+		$jurnal_applicable = (empty($return->jalur_pettycash) && !empty($expense) && $this->expense_jurnal->is_report_expense($expense));
+		if ($jurnal_applicable) {
+			try {
+				$jurnal_lines = $this->expense_jurnal->build_return_lines($expense, $return);
+				foreach ($jurnal_lines as $key => $line) {
+					$jurnal_lines[$key]['nama'] = $this->expense_jurnal->coa_name($line['coa'], ($line['coa'] === Expense_jurnal::COA_PIUTANG_LEBIH_KASBON) ? Expense_jurnal::NM_PIUTANG_LEBIH_KASBON : '');
+				}
+			} catch (Exception $e) {
+				$jurnal_error = $e->getMessage();
+			}
+		}
+
+		$this->template->set([
+			'return' => $return,
+			'expense' => $expense,
+			'total_kasbon' => $total_kasbon,
+			'total_expense' => $total_expense,
+			'lebih' => $lebih,
+			'nama_pelapor' => $nama_pelapor,
+			'dept_name' => $dept_name,
+			'jurnal_applicable' => $jurnal_applicable,
+			'jurnal_lines' => $jurnal_lines,
+			'jurnal_error' => $jurnal_error
+		]);
+		$this->template->page_icon('fa fa-check-square-o');
+		$this->template->title('Review Pengembalian Expense');
+		$this->template->render('detail_return_approval');
+	}
+
 	public function reject_approval()
 	{
 		$post = $this->input->post();
@@ -1607,6 +1812,12 @@ class Request_payment extends Admin_Controller
 		$this->db->trans_begin();
 
 		$get_req_payment = $this->db->get_where('request_payment', ['no_doc' => $post['no_doc']])->row_array();
+
+		// Cash: dokumen dikembalikan ke daftar Request Payment (sts 1)
+		if ($get_req_payment['tipe'] == 'cash') {
+			$this->db->update('tr_pr_non_po', ['sts' => '1'], ['no_non_po' => $post['no_doc']]);
+		}
+
 		if ($post['tingkat_approval'] == '1') {
 			if ($get_req_payment['tipe'] == 'transportasi') {
 				$this->db->update('tr_transport_req', ['status' => 1, 'sts_reject' => 1, 'sts_reject_manage' => 0, 'reject_reason' => $post['reject_reason']], ['no_doc' => $post['no_doc']]);
@@ -1673,9 +1884,33 @@ class Request_payment extends Admin_Controller
 	{
 		$id = $this->input->post('id');
 
+		$return = $this->db->get_where('tr_pengembalian_expense', ['id' => $id])->row();
+		$was_approved = (!empty($return) && (string) $return->status === '1');
+
 		$this->db->trans_begin();
 
 		$this->db->update('tr_pengembalian_expense', ['status' => 1, 'app_by' => $this->auth->user_id(), 'app_date' => date('Y-m-d H:i:s')], ['id' => $id]);
+
+		// Pengembalian lebih kasbon dari Expense Report kasbon: jurnal Dr Bank / Cr Piutang Kelebihan Kasbon.
+		// Dokumen lama dan jalur petty cash tidak dijurnal di sini.
+		$pesan = '';
+		if (!empty($return) && !$was_approved && empty($return->jalur_pettycash)) {
+			$this->load->library('expense_jurnal');
+			$expense = $this->db->get_where('tr_expense', ['no_doc' => $return->no_doc])->row();
+			if ($this->expense_jurnal->is_report_expense($expense)) {
+				try {
+					$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $expense->id_kasbon])->row();
+					$this->expense_jurnal->post_return($expense, $kasbon, $return);
+				} catch (Exception $e) {
+					$this->db->trans_rollback();
+					echo json_encode([
+						'status' => 0,
+						'pesan' => $e->getMessage()
+					]);
+					return;
+				}
+			}
+		}
 
 		if ($this->db->trans_status() === false) {
 			$this->db->trans_rollback();
@@ -1686,7 +1921,8 @@ class Request_payment extends Admin_Controller
 		}
 
 		echo json_encode([
-			'status' => $valid
+			'status' => $valid,
+			'pesan' => $pesan
 		]);
 	}
 
@@ -1839,7 +2075,10 @@ class Request_payment extends Admin_Controller
 							tr_purchase_order a
 							LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
 						WHERE
-							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "')
+							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "') GROUP BY b.nama
+						UNION ALL
+						SELECT b.nama as nm_supplier FROM tr_purchase_order_non_product a LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
+						WHERE a.no_po IN ('" . str_replace(",", "','", $no_po) . "')
 						GROUP BY b.nama
 					")->result();
 					foreach ($get_supplier as $item_supplier) {
@@ -1873,6 +2112,9 @@ class Request_payment extends Admin_Controller
 				}
 			}
 
+			// expense dari kasbon: yang diajukan hanya selisih lebih expense (kurang_bayar)
+			$nilai_pengajuan = ($record->tipe == 'expense' && !empty($record->id_kasbon) && $record->kurang_bayar > 0) ? $record->kurang_bayar : $record->jumlah;
+
 			if ($valid == 1) {
 				$hasil .= '<tr>';
 				$hasil .= '<td class="exclass">';
@@ -1882,7 +2124,7 @@ class Request_payment extends Admin_Controller
 					$hasil .= '<input type="hidden" name="tgl_doc_' . $numb . '" id="tgl_doc_' . $numb . '" value="' . $record->tgl_doc . '">';
 					$hasil .= '<input type="hidden" name="keperluan_' . $numb . '" id="keperluan_' . $numb . '" value="' . $record->keperluan . '">';
 					$hasil .= '<input type="hidden" name="tipe_' . $numb . '" id="tipe_' . $numb . '" value="' . $record->tipe . '">';
-					$hasil .= '<input type="hidden" name="jumlah_' . $numb . '" id="jumlah_' . $numb . '" value="' . $record->jumlah . '">';
+					$hasil .= '<input type="hidden" name="jumlah_' . $numb . '" id="jumlah_' . $numb . '" value="' . $nilai_pengajuan . '">';
 					$hasil .= '<input type="hidden" name="bank_id_' . $numb . '" id="bank_id_' . $numb . '" value="' . $record->bank_id . '">';
 					$hasil .= '<input type="hidden" name="accnumber_' . $numb . '" id="accnumber_' . $numb . '" value="' . $record->accnumber . '">';
 					$hasil .= '<input type="hidden" name="accname_' . $numb . '" id="accname_' . $numb . '" value="' . $record->accname . '">';
@@ -1929,7 +2171,7 @@ class Request_payment extends Admin_Controller
 				}
 				$hasil .= '</select>';
 				$hasil .= '</td>';
-				$hasil .= '<td>' . number_format($record->jumlah) . '</td>';
+				$hasil .= '<td>' . number_format($nilai_pengajuan) . '</td>';
 				$hasil .= '<td>' . $sts . '</td>';
 				$hasil .= '<td>';
 				$hasil .= '
@@ -1938,7 +2180,7 @@ class Request_payment extends Admin_Controller
 						<td>Nilai Pengajuan</td>
 						<td class="text-center">:</td>
 						<td>
-							<input type="text" name="" id="" class="form-control form-control-sm text-right nilai_pengajuan_' . $numb . '" value="' . number_format($record->jumlah) . '" readonly>
+							<input type="text" name="" id="" class="form-control form-control-sm text-right nilai_pengajuan_' . $numb . '" value="' . number_format($nilai_pengajuan) . '" readonly>
 						</td>
 					</tr>
 					<tr>
@@ -2117,7 +2359,10 @@ class Request_payment extends Admin_Controller
 							tr_purchase_order a
 							LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
 						WHERE
-							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "')
+							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "') GROUP BY b.nama
+						UNION ALL
+						SELECT b.nama as nm_supplier FROM tr_purchase_order_non_product a LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
+						WHERE a.no_po IN ('" . str_replace(",", "','", $no_po) . "')
 						GROUP BY b.nama
 					")->result();
 					foreach ($get_supplier as $item_supplier) {
@@ -2727,6 +2972,44 @@ class Request_payment extends Admin_Controller
 				}
 
 				if ($item->tipe == 'Periodik') {
+				}
+
+				if ($item->tipe == 'Cash') {
+					$get_cash = $this->db->get_where('tr_pr_non_po', ['no_non_po' => $item->no_doc, 'sts' => '1'])->row();
+
+					if (empty($get_cash)) {
+						$this->db->trans_rollback();
+
+						echo json_encode([
+							'status' => 0,
+							'msg' => 'Dokumen cash ' . $item->no_doc . ' tidak ditemukan atau sudah diajukan !'
+						]);
+						return;
+					}
+
+					$info_cash = $this->Request_payment_model->get_cash_info($get_cash->no_non_po);
+
+					$arr_insert[] = [
+						'no_doc' => $get_cash->no_non_po,
+						'nama' => (!empty($info_cash->request_by)) ? $info_cash->request_by : $get_cash->nm_pic,
+						'tgl_doc' => date('Y-m-d', strtotime($get_cash->created_date)),
+						'keperluan' => (!empty($info_cash->keperluan)) ? $info_cash->keperluan : 'PR Cash - ' . $get_cash->no_pr,
+						'tipe' => 'cash',
+						'jumlah' => $get_cash->total_pr,
+						'status' => 0,
+						'tanggal' => $tanggal_pembayaran,
+						'created_by' => $this->auth->user_name(),
+						'created_on' => date('Y-m-d H:i:s'),
+						'bank_id' => null,
+						'accnumber' => null,
+						'accname' => null,
+						'ids' => $get_cash->id,
+						'currency' => 'IDR',
+						'admin_bank' => 0,
+						'total_pph' => 0
+					];
+
+					$this->db->update('tr_pr_non_po', ['sts' => '2'], ['no_non_po' => $get_cash->no_non_po]);
 				}
 			}
 		}

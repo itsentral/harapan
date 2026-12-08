@@ -180,6 +180,11 @@ class Request_payment_model extends BF_Model
             FROM tr_pengajuan_rutin a 
             JOIN tr_pengajuan_rutin_detail b ON a.no_doc = b.no_doc 
             JOIN users c ON a.created_by = c.id_user
+
+            UNION ALL
+
+            SELECT c.id as ids, c.no_non_po as no_doc, " . $this->cash_sql_request_by('c') . " as nama, DATE(c.created_date) as tgl_doc, " . $this->cash_sql_keperluan('c') . " as keperluan, 'cash' as tipe, c.total_pr as jumlah, null as tanggal, c.no_non_po as id, null as bank_id, null as accnumber, null as accname, null as sts_reject, null as sts_reject_manage, null as reject_reason, null as kurang_bayar, null as id_kasbon
+            FROM tr_pr_non_po c
         ) x
         WHERE EXISTS (
             SELECT 1
@@ -329,6 +334,14 @@ class Request_payment_model extends BF_Model
             }
         }
 
+        $filter_cash = '';
+        if ($tgl_from !== '') {
+            $filter_cash .= " AND DATE(a.created_date) >= " . $this->db->escape($tgl_from);
+        }
+        if ($tgl_to !== '') {
+            $filter_cash .= " AND DATE(a.created_date) <= " . $this->db->escape($tgl_to);
+        }
+
         if ($bank !== '') {
             $filter_bank1 = ' AND b.bank_name LIKE "%' . $bank . '%"';
             $filter_bank2 = ' AND d.bank_name LIKE "%' . $bank . '%"';
@@ -347,6 +360,9 @@ class Request_payment_model extends BF_Model
         GROUP BY a.no_doc
 		union all
 		SELECT b.id as ids,a.no_doc,c.nm_lengkap nama,a.tanggal_doc as tgl_doc,b.nama as keperluan, 'periodik' as tipe,b.nilai jumlah,null as tanggal,a.no_doc as id, b.bank_id, b.accnumber, b.accname, b.sts_reject, b.sts_reject_manage FROM tr_pengajuan_rutin a join tr_pengajuan_rutin_detail b on a.no_doc=b.no_doc join users c on a.created_by=c.id_user left join request_payment d ON d.no_doc = a.no_doc WHERE b.id != '' " . $filter_tgl5 . " " . $filter_bank2 . "
+		union all
+		SELECT a.id as ids,a.no_non_po as no_doc," . $this->cash_sql_request_by('a') . " as nama,DATE(a.created_date) as tgl_doc," . $this->cash_sql_keperluan('a') . " as keperluan, 'cash' as tipe,a.total_pr as jumlah,null as tanggal,a.no_non_po as id, null as bank_id, null as accnumber, null as accname, null as sts_reject, null as sts_reject_manage FROM tr_pr_non_po a LEFT JOIN request_payment b ON b.no_doc = a.no_non_po WHERE a.sts IN ('2','3') " . $filter_cash . " " . $filter_bank1 . "
+        GROUP BY a.no_non_po
 
 		")->result();
 
@@ -858,7 +874,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                         LEFT JOIN tr_invoice_po c ON c.id = a.no_doc
@@ -893,6 +909,27 @@ class Request_payment_model extends BF_Model
                             a.tanggal_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.nilai_total LIKE "%' . $this->db->escape_str($search['value']) . '%"
+                        )
+                    UNION ALL
+
+                    SELECT
+                        a.id as id,
+                        a.no_non_po as no_dokumen,
+                        ' . $this->cash_sql_request_by('a') . ' as request_by,
+                        "" as invoice_sup,
+                        DATE(a.created_date) as tanggal,
+                        ' . $this->cash_sql_keperluan('a') . ' as keperluan,
+                        "Cash" as kategori,
+                        a.total_pr as nilai_pengajuan
+                    FROM
+                        tr_pr_non_po a
+                    WHERE
+                        a.sts = "1" AND (
+                            a.no_non_po LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.nm_pic LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.no_pr LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.jenis_pr LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.total_pr LIKE "%' . $this->db->escape_str($search['value']) . '%"
                         )
                     
                     
@@ -969,7 +1006,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                         LEFT JOIN tr_invoice_po c ON c.id = a.no_doc
@@ -1004,6 +1041,27 @@ class Request_payment_model extends BF_Model
                             a.tanggal_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.nilai_total LIKE "%' . $this->db->escape_str($search['value']) . '%"
+                        )
+                    UNION ALL
+
+                    SELECT
+                        a.id as id,
+                        a.no_non_po as no_dokumen,
+                        ' . $this->cash_sql_request_by('a') . ' as request_by,
+                        "" as invoice_sup,
+                        DATE(a.created_date) as tanggal,
+                        ' . $this->cash_sql_keperluan('a') . ' as keperluan,
+                        "Cash" as kategori,
+                        a.total_pr as nilai_pengajuan
+                    FROM
+                        tr_pr_non_po a
+                    WHERE
+                        a.sts = "1" AND (
+                            a.no_non_po LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.nm_pic LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.no_pr LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.jenis_pr LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            a.total_pr LIKE "%' . $this->db->escape_str($search['value']) . '%"
                         )
                 ) z
                 GROUP BY z.no_dokumen
@@ -1440,6 +1498,124 @@ class Request_payment_model extends BF_Model
         return $list_tgl_pengajuan_pembayaran;
     }
 
+    /**
+     * Ekspresi SQL "Request By" untuk dokumen Cash (tr_pr_non_po): nama pembuat PR asal,
+     * fallback ke nm_pic bila PR / pembuatnya tidak ditemukan.
+     */
+    public function cash_sql_request_by($a = 'a')
+    {
+        return "COALESCE((CASE {$a}.jenis_pr
+            WHEN 'pr departemen' THEN (SELECT u.nm_lengkap FROM rutin_non_planning_header h JOIN users u ON u.id_user = h.created_by WHERE h.no_pr = {$a}.no_pr LIMIT 1)
+            WHEN 'pr stok' THEN (SELECT u.nm_lengkap FROM material_planning_base_on_produksi h JOIN users u ON u.id_user = h.created_by WHERE h.no_pr = {$a}.no_pr LIMIT 1)
+            WHEN 'pr asset' THEN (SELECT u.nm_lengkap FROM tran_pr_header h JOIN users u ON u.id_user = h.created_by WHERE h.no_pr = {$a}.no_pr LIMIT 1)
+        END), {$a}.nm_pic)";
+    }
+
+    /**
+     * Ekspresi SQL "Keperluan" untuk dokumen Cash, sama dengan sendigs_finance:
+     * pr stok = "PR Stock - <no_pr>", pr departemen = "<project_name> - <no_pr>", pr asset = "PR Asset - <no_pr> - <nm_barang>".
+     * Nomor PR selalu ada di teks supaya dokumen bisa ditelusuri ke PR asalnya.
+     */
+    public function cash_sql_keperluan($a = 'a')
+    {
+        return "COALESCE((CASE {$a}.jenis_pr
+            WHEN 'pr stok' THEN CONCAT('PR Stock - ', {$a}.no_pr)
+            WHEN 'pr departemen' THEN (SELECT CONCAT(h.project_name, ' - ', {$a}.no_pr) FROM rutin_non_planning_header h WHERE h.no_pr = {$a}.no_pr LIMIT 1)
+            WHEN 'pr asset' THEN (SELECT CONCAT('PR Asset - ', {$a}.no_pr, ' - ', d.nm_barang) FROM tran_pr_detail d WHERE d.no_pr = {$a}.no_pr LIMIT 1)
+        END), CONCAT('PR Cash - ', {$a}.no_pr))";
+    }
+
+    /**
+     * Rincian per item untuk dokumen Cash (halaman approval + payment_approve_details).
+     * - PR Departemen: satu baris per item PR (COA per item; PR lama tanpa COA item memakai COA header PR).
+     * - PR Asset / PR Stok: satu baris (COA asset atau 1103-01-04).
+     * Nilai diskalakan ke $amount (jumlah dokumen); sisa pembulatan masuk ke baris terakhir.
+     * Tiap elemen: stdClass(id, no_pr, coa, deskripsi, tgl_doc, nilai, sts).
+     */
+    public function get_cash_items($no_non_po, $amount = null)
+    {
+        $cash = $this->db->get_where('tr_pr_non_po', ['no_non_po' => $no_non_po])->row();
+        if (empty($cash)) {
+            return [];
+        }
+
+        $amount      = ($amount !== null) ? (float) $amount : (float) $cash->total_pr;
+        $default_coa = '1103-01-04';
+        $tgl_doc     = date('Y-m-d', strtotime($cash->created_date));
+        $items       = [];
+
+        if ($cash->jenis_pr == 'pr departemen') {
+            $header = $this->db->select('no_pengajuan, coa')->get_where('rutin_non_planning_header', ['no_pr' => $cash->no_pr])->row();
+            if (!empty($header)) {
+                $rows = $this->db->select('nm_barang, coa, qty, harga')->order_by('id', 'asc')->get_where('rutin_non_planning_detail', ['no_pengajuan' => $header->no_pengajuan])->result();
+                foreach ($rows as $row) {
+                    $items[] = (object) [
+                        'id'        => $cash->id,
+                        'no_pr'     => $cash->no_pr,
+                        'coa'       => (!empty($row->coa)) ? $row->coa : ((!empty($header->coa)) ? $header->coa : $default_coa),
+                        'deskripsi' => trim(strtoupper((string) $row->nm_barang)) . ' - ' . $cash->no_pr,
+                        'tgl_doc'   => $tgl_doc,
+                        'nilai'     => ((float) $row->qty * (float) $row->harga),
+                        'sts'       => $cash->sts
+                    ];
+                }
+            }
+
+            $sum_all = 0;
+            foreach ($items as $item) {
+                $sum_all += $item->nilai;
+            }
+            if ($sum_all > 0) {
+                $allocated  = 0;
+                $last_index = count($items) - 1;
+                foreach ($items as $i => $item) {
+                    if ($i === $last_index) {
+                        $items[$i]->nilai = round($amount - $allocated, 2);
+                    } else {
+                        $items[$i]->nilai = round($amount * $item->nilai / $sum_all, 2);
+                        $allocated += $items[$i]->nilai;
+                    }
+                }
+            } else {
+                $items = [];
+            }
+        }
+
+        if (empty($items)) {
+            $coa = $default_coa;
+            if ($cash->jenis_pr == 'pr asset') {
+                $get_asset = $this->db->select('id_coa')->get_where('tran_pr_detail', ['no_pr' => $cash->no_pr])->row();
+                if (!empty($get_asset->id_coa)) {
+                    $coa = $get_asset->id_coa;
+                }
+            }
+            $info = $this->get_cash_info($no_non_po);
+
+            $items[] = (object) [
+                'id'        => $cash->id,
+                'no_pr'     => $cash->no_pr,
+                'coa'       => $coa,
+                'deskripsi' => (!empty($info->keperluan)) ? $info->keperluan : 'PR Cash - ' . $cash->no_pr,
+                'tgl_doc'   => $tgl_doc,
+                'nilai'     => $amount,
+                'sts'       => $cash->sts
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Request By dan Keperluan satu dokumen Cash (dipakai saat menyimpan request payment).
+     */
+    public function get_cash_info($no_non_po)
+    {
+        return $this->db->query(
+            'SELECT ' . $this->cash_sql_request_by('a') . ' AS request_by, ' . $this->cash_sql_keperluan('a') . ' AS keperluan FROM tr_pr_non_po a WHERE a.no_non_po = ? LIMIT 1',
+            [$no_non_po]
+        )->row();
+    }
+
     public function list_added_req_payment()
     {
         $this->db->select('a.*');
@@ -1500,7 +1676,7 @@ class Request_payment_model extends BF_Model
                         a.tgl_doc as tanggal,
                         a.informasi as keperluan,
                         "Expense" as kategori,
-                        a.jumlah as nilai_pengajuan
+                        CASE WHEN a.id_kasbon IS NOT NULL AND a.id_kasbon <> "" AND a.kurang_bayar > 0 THEN a.kurang_bayar ELSE a.jumlah END as nilai_pengajuan
                     FROM
                         tr_expense a
                     WHERE
@@ -1522,6 +1698,20 @@ class Request_payment_model extends BF_Model
                         LEFT JOIN users c ON c.id_user = a.created_by
                     WHERE
                         a.status = "1"
+                    UNION ALL
+
+                    SELECT
+                        a.id as id,
+                        a.no_non_po as no_dokumen,
+                        ' . $this->cash_sql_request_by('a') . ' as request_by,
+                        a.created_date as tanggal,
+                        ' . $this->cash_sql_keperluan('a') . ' as keperluan,
+                        "Cash" as kategori,
+                        a.total_pr as nilai_pengajuan
+                    FROM
+                        tr_pr_non_po a
+                    WHERE
+                        a.sts = "1"
                 ) z
                 GROUP BY z.no_dokumen
             ORDER BY z.tanggal DESC
@@ -1641,7 +1831,7 @@ class Request_payment_model extends BF_Model
             $get_pengembalian = $this->db->select('IFNULL(SUM(transfer_jumlah), 0) as ttl_kembali_expense')
                 ->get_where('tr_pengembalian_expense', ['no_doc' => $record->no_doc, 'status' => 1])
                 ->row();
-            
+
             // Check if there are pending returns (status = 0 or status IS NULL)
             $count_pending = $this->db->where('no_doc', $record->no_doc)
                 ->where('(status = 0 OR status IS NULL)')

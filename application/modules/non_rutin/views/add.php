@@ -97,23 +97,8 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 				<div class='col-sm-4  text-right'>
 					<input type='file' id='upload_spk' name='upload_spk' class='form-control input-md' placeholder='Upload Document'>
 					<?php if (!empty($upload_spk)) { ?>
-						<a href='<?= base_url('assets/pr/' . $upload_spk); ?>' target='_blank' title='Download' data-role='qtip'>Download</a>
+						<a href='<?= base_url('uploads/pr/' . $upload_spk); ?>' target='_blank' title='Download' data-role='qtip'>Download</a>
 					<?php } ?>
-				</div>
-				<label class='label-control col-sm-2'><b>COA <span class='text-red'>*</span></b> </label>
-				<div class='col-sm-4'>
-					<select name="coa" id="coa" class="form-control select2_select" required>
-						<option value="">- Select COA -</option>
-						<?php
-						foreach ($list_coa as $coa) :
-							$selected = "";
-							if ($coa['no_perkiraan'] == $pr_coa) {
-								$selected = "selected";
-							}
-							echo '<option value="' . $coa['no_perkiraan'] . '" ' . $selected . '>' . $coa['no_perkiraan'] . ' - ' . $coa['nama'] . '</option>';
-						endforeach;
-						?>
-					</select>
 				</div>
 			</div>
 			<div class='form-group row'>
@@ -190,10 +175,11 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 					<tr class='bg-blue'>
 						<th class='text-center' style='width: 3%;'>#</th>
 						<th class='text-center'>Nama Barang/Jasa</th>
-						<th class='text-center' style='width: 13%;'>Spec/ Requirement</th>
-						<th class='text-center' style='width: 7%;'>Qty</th>
-						<th class='text-center' style='width: 8%;'>Satuan</th>
-						<th class='text-center' style='width: 9%;'>Est Harga</th>
+						<th class='text-center' style='width: 12%;'>Spec/ Requirement</th>
+						<th class='text-center' style='width: 6%;'>Qty</th>
+						<th class='text-center' style='width: 7%;'>Satuan</th>
+						<th class='text-center' style='width: 14%;'>COA <span class='text-red'>*</span></th>
+						<th class='text-center' style='width: 8%;'>Est Harga</th>
 						<th class='text-center' style='width: 9%;'>Est Total Harga</th>
 						<th class='text-center' style='width: 9%;'>Tanggal Dibutuhkan</th>
 						<th class='text-center' style='width: 15%;'>Keterangan</th>
@@ -228,6 +214,30 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 							}
 							echo "	</select>
 									</td>";
+							// COA per item
+							$item_coa = (isset($valx['coa'])) ? $valx['coa'] : '';
+							echo "<td align='left'>";
+							if (!empty($approve)) {
+								// Mode view / approve: COA hanya ditampilkan
+								$nm_coa_display = $item_coa;
+								foreach ($list_coa as $c) {
+									if ($c['no_perkiraan'] == $item_coa) {
+										$nm_coa_display = $c['no_perkiraan'] . ' - ' . $c['nama'];
+										break;
+									}
+								}
+								echo "<input type='text' class='form-control input-md' value='" . htmlspecialchars($nm_coa_display, ENT_QUOTES) . "' readonly>";
+								echo "<input type='hidden' name='detail[" . $nomor . "][coa]' value='" . htmlspecialchars($item_coa, ENT_QUOTES) . "'>";
+							} else {
+								echo "<select name='detail[" . $nomor . "][coa]' class='form-control select2_select wajib_coa coa_" . $nomor . "' style='width:100%;' required>";
+								echo "<option value=''>- Pilih COA -</option>";
+								foreach ($list_coa as $c) {
+									$selected = ($c['no_perkiraan'] == $item_coa) ? 'selected' : '';
+									echo "<option value='" . $c['no_perkiraan'] . "' " . $selected . ">" . $c['no_perkiraan'] . ' - ' . $c['nama'] . "</option>";
+								}
+								echo "</select>";
+							}
+							echo "</td>";
 							echo "<td align='left'><input type='text' " . $disabled2 . " id='harga_" . $nomor . "' name='detail[" . $nomor . "][harga]' class='form-control input-md text-right maskM sum_tot harga_" . $nomor . "' value='" . $valx['harga'] . "' data-decimal='.' data-thousand='' data-precision='0' data-allow-zero=''></td>";
 							echo "<td align='left'><input type='text' " . $disabled2 . " id='total_harga_" . $nomor . "' name='detail[" . $nomor . "][total_harga]' class='form-control input-md text-right maskM jumlah_all total_harga_" . $nomor . "' value='" . ($valx['qty'] * $valx['harga']) . "' data-decimal='.' data-thousand='' data-precision='0' data-allow-zero='' readonly></td>";
 							echo "<td align='left'><input type='text' " . $disabled3 . " name='detail[" . $nomor . "][tanggal]' class='form-control input-md text-center datepicker tgl_dibutuhkan tanggal_" . $nomor . "' readonly value='" . strtoupper($valx['tanggal']) . "'></td>";
@@ -246,7 +256,7 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 						<tr id='add_<?= $nomor; ?>'>
 							<td align='center'></td>
 							<td align='left'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<button type='button' class='btn btn-sm btn-warning addPart' title='Add Barang'><i class='fa fa-plus'></i>&nbsp;&nbsp;Add Barang</button></td>
-							<td align='center' colspan='8'></td>
+							<td align='center' colspan='9'></td>
 						</tr>
 					<?php } ?>
 				</tbody>
@@ -459,6 +469,30 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 			$('#save').prop('disabled', false);
 			return false;
 		}
+		// COA per item wajib diisi (hanya saat input/edit PR, bukan saat approval)
+		if (app == '') {
+			var coaValid = true;
+			var coaMsg = '';
+			$('.wajib_coa').each(function(index) {
+				var coaVal = $(this).val();
+				if (coaVal == null || coaVal == '' || coaVal == '0') {
+					coaValid = false;
+					coaMsg = 'COA pada item ke-' + (index + 1) + ' wajib dipilih !';
+					return false;
+				}
+			});
+			if (coaValid === false) {
+				swal({
+					title: "Error Message!",
+					text: coaMsg,
+					type: "warning"
+				});
+
+				$('#save').prop('disabled', false);
+				return false;
+			}
+		}
+
 		let tgl_butuh
 		let FALIDASI = true
 		$(".tgl_dibutuhkan").each(function() {
@@ -571,7 +605,17 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 		var spec = $('.spec_' + nomor).val();
 		var qty = $('.qty_' + nomor).val();
 		var satuan = $('.satuan_' + nomor).val();
+		var coa_item = $('.coa_' + nomor).val();
 		var harga = $('.harga_' + nomor).val();
+
+		if (coa_item == null || coa_item == '') {
+			swal({
+				title: 'Warning !',
+				text: 'COA item wajib dipilih !',
+				type: 'warning'
+			});
+			return false;
+		}
 		var total_harga = $('.total_harga_' + nomor).val();
 		var tanggal = $('.tanggal_' + nomor).val();
 		var keterangan = $('.keterangan_' + nomor).val();
@@ -606,6 +650,7 @@ $disabled3		= ($approve == 'view') ? 'readonly' : '';
 				'spec': spec,
 				'qty': qty,
 				'satuan': satuan,
+				'coa': coa_item,
 				'harga': harga,
 				'total_harga': total_harga,
 				'tanggal': tanggal,

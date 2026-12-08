@@ -10,6 +10,7 @@ $count_expense = 0;
 $count_periodik = 0;
 $count_pembayaran_po = 0;
 $count_direct_payment = 0;
+$count_cash = 0;
 
 foreach ($data as $item) :
     if ($item->tipe == 'transport') {
@@ -30,6 +31,9 @@ foreach ($data as $item) :
     }
     if ($item->tipe == 'direct_payment') {
         $count_direct_payment += 1;
+    }
+    if ($item->tipe == 'cash' || $item->tipe == 'direct_payment') {
+        $count_cash += 1;
     }
 endforeach;
 ?>
@@ -136,19 +140,20 @@ endforeach;
                     </div>
                 </div>
 
+
                 <div class="col-md-2 col-sm-6" style="margin-top:2vh;">
                     <div class="panel panel-metric">
-                        <div class="panel-heading bg-grey">
+                        <div class="panel-heading bg-teal">
                             <div class="heading-wrap">
-                                <i class="fa fa-bolt heading-icon"></i>
-                                <span>Direct Payment</span>
+                                <i class="fa fa-money heading-icon"></i>
+                                <span>Cash / Direct Payment</span>
                             </div>
                         </div>
                         <div class="panel-body">
-                            <div class="metric-value"><?= $count_direct_payment ?></div>
+                            <div class="metric-value"><?= $count_cash ?></div>
                         </div>
                         <div class="panel-footer">
-                            <button type="button" class="btn btn-sm btn-primary btn_view_req" data-val="direct_payment">
+                            <button type="button" class="btn btn-sm btn-primary btn_view_req" data-val="cash">
                                 <i class="fa fa-eye"></i> View
                             </button>
                         </div>
@@ -478,6 +483,9 @@ endforeach;
                                     $this->db->from('tr_purchase_order');
                                     $this->db->where_in('no_surat', $exp_id_po);
                                     $get_po_note = $this->db->get()->result();
+                                    // PO Non Product (id_po = no_po PNP...)
+                                    $get_po_note_np = $this->db->select('note')->from('tr_purchase_order_non_product')->where_in('no_po', $exp_id_po)->get()->result();
+                                    $get_po_note = array_merge($get_po_note, $get_po_note_np);
 
                                     foreach ($get_po_note as $item_po_note) {
                                         $po_note[] = $item_po_note->note;
@@ -529,9 +537,9 @@ endforeach;
                     </table>
                 </div>
 
-                <div class="col-md-12 list_direct_payment" style="display: none;">
-                    <h3>Direct Payment</h3>
-                    <table class="table table-bordered" id="table_direct_payment" width="100%">
+                <div class="col-md-12 list_cash" style="display: none;">
+                    <h3>Cash / Direct Payment</h3>
+                    <table class="table table-bordered" id="table_cash" width="100%">
                         <thead>
                             <tr>
                                 <th class="text-center">No Dokument</th>
@@ -547,21 +555,20 @@ endforeach;
                         </thead>
                         <tbody>
                             <?php
-                            foreach ($data as $item_dp) :
-                                if ($item_dp->tipe == 'direct_payment') {
+                            foreach ($data as $item_cash) :
+                                if ($item_cash->tipe == 'cash' || $item_cash->tipe == 'direct_payment') {
                                     echo '<tr>';
-                                    echo '<td>' . $item_dp->no_doc . '</td>';
-                                    echo '<td>' . $item_dp->nama . '</td>';
-                                    echo '<td>' . $item_dp->tgl_doc . '</td>';
-                                    echo '<td>' . $item_dp->keperluan . '</td>';
-                                    echo '<td>' . $item_dp->tipe . '</td>';
-                                    echo '<td class="text-right">' . number_format($item_dp->jumlah) . '</td>';
-                                    echo '<td>' . $item_dp->tanggal . '</td>';
+                                    echo '<td>' . $item_cash->no_doc . '</td>';
+                                    echo '<td>' . $item_cash->nama . '</td>';
+                                    echo '<td>' . $item_cash->tgl_doc . '</td>';
+                                    echo '<td>' . $item_cash->keperluan . '</td>';
+                                    echo '<td>' . $item_cash->tipe . '</td>';
+                                    echo '<td class="text-right">' . number_format($item_cash->jumlah) . '</td>';
+                                    echo '<td>' . $item_cash->tanggal . '</td>';
                                     echo '<td>';
-                                    $get_sts_payment = $this->db->select('status')->get_where('payment_approve', ['no_doc' => $item_dp->no_doc, 'ids' => $item_dp->ids])->row_array();
-
-                                    if ($item_dp->status == '0' || empty($get_sts_payment)) {
-                                        if ($item_dp->status == '9') {
+                                    $get_sts_payment = $this->db->select('status')->get_where('payment_approve', ['no_doc' => $item_cash->no_doc, 'ids' => $item_cash->ids])->row_array();
+                                    if ($item_cash->status == '0' || empty($get_sts_payment)) {
+                                        if ($item_cash->status == '9') {
                                             echo '<label class="label bg-orange">Rejected</label>';
                                         } else {
                                             echo '<label class="label bg-aqua">Open</label>';
@@ -574,12 +581,11 @@ endforeach;
                                         echo '<label class="label bg-gray"><span class="text-muted">Undefined</span></label>';
                                     }
                                     echo '</td>';
-                                    echo '<td>';
-                            ?>
-
-                                    <a href="<?= base_url($this->uri->segment(1) . '/approval_payment_checker/?type=' . $item_dp->tipe . '&id=' . $item_dp->id . '&nilai=' . $item_dp->jumlah); ?>" name="save" class="btn btn-primary btn-sm"><i class="fa fa-check-square-o">&nbsp;</i>Approve</a>
-
+                                    echo '<td class="text-center">';
+                                    if ($ENABLE_MANAGE) : ?>
+                                        <a href="<?= base_url($this->uri->segment(1) . '/approval_payment_checker/?type=' . $item_cash->tipe . '&id=' . $item_cash->id . '&nilai=' . $item_cash->jumlah); ?>" name="save" class="btn btn-primary btn-sm"><i class="fa fa-check-square-o">&nbsp;</i>Approve</a>
                             <?php
+                                    endif;
                                     echo '</td>';
                                     echo '</tr>';
                                 }
@@ -632,6 +638,7 @@ endforeach;
         $('#table_expense').dataTable();
         $('#table_periodik').dataTable();
         $('#table_pembayaran_po').dataTable();
+        $('#table_cash').dataTable();
     })
 
     $(document).on("click", ".btn_view_req", function() {
@@ -639,6 +646,11 @@ endforeach;
         // alert(val);
 
         $(".list_" + val).toggle();
+        if (val == "cash") {
+            $(".list_transportasi, .list_kasbon, .list_expense, .list_periodik, .list_pembayaran_po, .list_direct_payment").hide();
+        } else {
+            $(".list_cash").hide();
+        }
         if (val == "transportasi") {
             $(".list_kasbon").hide();
             $(".list_expense").hide();

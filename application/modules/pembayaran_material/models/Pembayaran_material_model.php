@@ -235,6 +235,23 @@ class Pembayaran_material_model extends BF_Model
 
 					$requestor = (!empty($get_transport_req)) ? $get_transport_req->nama : '';
 				}
+				if ($item->tipe == 'cash') {
+					// Cash: requestor = pembuat PR asal (sama dengan list Request Payment)
+					$this->load->model('Request_payment/Request_payment_model');
+					$get_cash_info = $this->Request_payment_model->get_cash_info($item->no_doc);
+
+					$requestor = (!empty($get_cash_info->request_by)) ? $get_cash_info->request_by : '';
+				}
+				if ($item->tipe == 'direct_payment') {
+					$get_direct_payment = $this->db->select('b.nm_lengkap')
+						->from('tr_direct_payment a')
+						->join('users b', 'b.id_user = a.created_by', 'left')
+						->where('a.no_doc', $item->no_doc)
+						->get()
+						->row();
+
+					$requestor = (!empty($get_direct_payment->nm_lengkap)) ? $get_direct_payment->nm_lengkap : '';
+				}
 
 				$hasil[] = [
 					'no' => $no,
@@ -259,6 +276,69 @@ class Pembayaran_material_model extends BF_Model
 		echo json_encode($response);
 	}
 
+	/**
+	 * Ambil master petty cash dari nilai tr_expense.pettycash.
+	 * Nilai yang disimpan adalah ms_petty_cash.id; fallback ke nama untuk data lama.
+	 */
+	public function get_master_pettycash($ref)
+	{
+		if ($ref === null || $ref === '') {
+			return null;
+		}
+		$row = $this->db->get_where('ms_petty_cash', ['id' => $ref])->row();
+		if (empty($row)) {
+			$row = $this->db->get_where('ms_petty_cash', ['nama' => $ref])->row();
+		}
+		return $row;
+	}
+
+	/**
+	 * Tentukan jalur payment dari dokumen yang dipilih (payment_approve.id).
+	 * - 'po'       : semua dokumen jalur PO / Pembayaran PR (tr_expense.exp_inv_po = 1).
+	 *                Request Payment sudah termasuk PPN dan PPN sudah terjurnal saat receive invoice.
+	 * - 'non_po'   : semua dokumen jalur Non PR (form baru: PPN ditambahkan dan dijurnal saat payment).
+	 * - 'campuran' : gabungan keduanya (tidak diizinkan).
+	 * - ''         : tidak ada dokumen.
+	 * Kriteria sama dengan filter daftar request payment (jenis 1 = PR / jenis 2 = Non PR).
+	 */
+	public function get_jalur_payment($ids)
+	{
+		if (!is_array($ids)) {
+			$ids = explode(',', (string) $ids);
+		}
+		$ids = array_values(array_filter(array_map('trim', $ids), 'strlen'));
+		if (empty($ids)) {
+			return '';
+		}
+
+		$this->db->select('a.id, b.exp_inv_po');
+		$this->db->from('payment_approve a');
+		$this->db->join('tr_expense b', 'b.no_doc = a.no_doc', 'left');
+		$this->db->where_in('a.id', $ids);
+		$get_rows = $this->db->get()->result();
+
+		$count_po     = 0;
+		$count_non_po = 0;
+		foreach ($get_rows as $row) {
+			if (isset($row->exp_inv_po) && (int) $row->exp_inv_po === 1) {
+				$count_po++;
+			} else {
+				$count_non_po++;
+			}
+		}
+
+		if ($count_po > 0 && $count_non_po > 0) {
+			return 'campuran';
+		}
+		if ($count_po > 0) {
+			return 'po';
+		}
+		if ($count_non_po > 0) {
+			return 'non_po';
+		}
+		return '';
+	}
+
 	public function set_jurnal()
 	{
 		$post = $this->input->post();
@@ -279,7 +359,19 @@ class Pembayaran_material_model extends BF_Model
 
 		$bank_main_credit = (float) str_replace(',', '', ($post['payment_bank'] ?? '0'));
 		$admin_credit     = (float) str_replace(',', '', ($post['payment_bank_charge'] ?? '0'));
-		$admin_debit      = (float) str_replace(',', '', ($post['bank_charge'] ?? '0'));
+
+		// Admin bank:
+		// - penerima   : biaya admin ditanggung penerima -> hanya Kredit bank (admin_credit), tanpa Debit biaya admin
+		// - perusahaan : biaya admin ditanggung perusahaan -> Debit biaya admin + Kredit bank, nilainya sama (admin_credit)
+		$admin_ditanggung = ($post['admin_ditanggung'] ?? 'perusahaan');
+		$admin_debit      = ($admin_ditanggung === 'penerima') ? 0 : $admin_credit;
+
+		// Jalur PO (Pembayaran PR) memakai form lama: debit biaya admin dari field Bank Charge,
+		// PPN tidak dijurnal di sini (sudah terjurnal saat receive invoice), PPh dikelompokkan per jenis.
+		$is_jalur_po = ($this->get_jalur_payment($id_payment) === 'po');
+		if ($is_jalur_po) {
+			$admin_debit = (float) str_replace(',', '', ($post['bank_charge'] ?? '0'));
+		}
 
 		// BANK (ambil sekali)
 		$this->accounting->select('a.no_perkiraan as no_coa, a.nama as nm_coa');
@@ -301,10 +393,33 @@ class Pembayaran_material_model extends BF_Model
 			$tgl_bayar = $row->tanggal; // Akses per baris
 		}
 
+		// Pajak per baris payment (dikirim dari form: dt[n][id_payment|tipe_pph|nilai_pph|nilai_ppn])
+		$map_pajak = [];
+		if (!empty($post['dt']) && is_array($post['dt'])) {
+			foreach ($post['dt'] as $dt) {
+				if (empty($dt['id_payment'])) {
+					continue;
+				}
+				$map_pajak[$dt['id_payment']] = [
+					'tipe_pph'  => $dt['tipe_pph'] ?? null,
+					'nilai_pph' => (float) str_replace(',', '', ($dt['nilai_pph'] ?? '0') ?: '0'),
+					'nilai_ppn' => (float) str_replace(',', '', ($dt['nilai_ppn'] ?? '0') ?: '0'),
+				];
+			}
+		}
+
+		$error_pc    = [];  // dokumen petty cash yang COA petty cash-nya belum diisi
+		$ppn_pending = 0;   // PPN item berjalan (debit biaya/hutang TIDAK dikurangi PPN)
+		$acc_debit   = 0;
+		$acc_kredit  = 0;
+
 		// Helper untuk append baris (7 kolom konsisten)
-		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar) {
+		$addRow = function ($coa, $nm_coa, $keterangan, $debit, $kredit) use (&$hasil_jurnal, &$no_jurnal, $tgl_bayar, &$acc_debit, &$acc_kredit) {
 			$debit  = (float) $debit;
 			$kredit = (float) $kredit;
+
+			$acc_debit  += $debit;
+			$acc_kredit += $kredit;
 
 			$hasil_jurnal .= '<tr>';
 
@@ -348,7 +463,25 @@ class Pembayaran_material_model extends BF_Model
 			$no_jurnal++;
 		};
 
+		$total_ppn_jurnal = 0;
+		$ppn_rows         = []; // per item: [no_doc, nilai]
+		$pph_rows         = []; // per item: [no_doc, tipe_pph, nilai]
+
 		foreach ($get_payment as $item_payment) :
+
+			// Pajak item ini (kasbon tidak memakai pajak)
+			$ppn_pending = 0;
+			if ($item_payment->tipe != 'kasbon' && isset($map_pajak[$item_payment->id])) {
+				$pj          = $map_pajak[$item_payment->id];
+				$ppn_pending = max(0, $pj['nilai_ppn']);
+				$total_ppn_jurnal += $ppn_pending;
+				if ($ppn_pending > 0 && !$is_jalur_po) {
+					$ppn_rows[] = ['no_doc' => $item_payment->no_doc, 'nilai' => $ppn_pending];
+				}
+				if ($pj['nilai_pph'] > 0 && !empty($pj['tipe_pph'])) {
+					$pph_rows[] = ['no_doc' => $item_payment->no_doc, 'tipe_pph' => $pj['tipe_pph'], 'nilai' => $pj['nilai_pph']];
+				}
+			}
 
 			// =========================
 			// KASBON (DETAIL ONLY)
@@ -450,8 +583,28 @@ class Pembayaran_material_model extends BF_Model
 					}
 				}
 
+				// CASE 0: Expense Report kasbon (lebih expense). Biaya sudah dijurnal saat approve
+				// (Cr Hutang Expense), jadi pembayaran hanya melunasi Hutang Expense.
+				$this->load->library('expense_jurnal');
+				if ($this->expense_jurnal->is_report_expense($get_expense)) {
+
+					$amount_hutang = (float) $item_payment->jumlah;
+					if ($amount_hutang > 0) {
+						$addRow(
+							Expense_jurnal::COA_HUTANG_EXPENSE,
+							Expense_jurnal::NM_HUTANG_EXPENSE,
+							'Pelunasan Hutang Expense ' . $item_payment->no_doc . ' - ' . $informasi,
+							$amount_hutang,
+							0
+						);
+
+						$ttl_debit       += $amount_hutang;
+						$total_bank_main += $amount_hutang;
+						$ket_bank[]       = 'Expense ' . $item_payment->no_doc;
+					}
+				}
 				// CASE 1: pettycash -> tetap detail debit sesuai COA
-				if (!empty($get_expense->pettycash)) {
+				else if (!empty($get_expense->pettycash)) {
 
 					$sum_expense = 0;
 					foreach ($detail as $row) {
@@ -469,6 +622,26 @@ class Pembayaran_material_model extends BF_Model
 					}
 
 					if ($sum_expense > 0) {
+						// Jalur petty cash:
+						//   Biaya D / Petty Cash K
+						//   Petty Cash D / Bank K (baris bank ditambahkan di bagian global)
+						$get_pc = $this->get_master_pettycash($get_expense->pettycash);
+						$coa_pc = (!empty($get_pc->coa_pettycash)) ? $get_pc->coa_pettycash : null;
+						$nama_pc = (!empty($get_pc->nama)) ? $get_pc->nama : $get_expense->pettycash;
+
+						if ($coa_pc) {
+							$row_coa_pc = $this->accounting->select('a.nama')->get_where('coa_master a', ['a.no_perkiraan' => $coa_pc])->row();
+							$nm_coa_pc  = (!empty($row_coa_pc)) ? $row_coa_pc->nama : $coa_pc;
+
+							$addRow($coa_pc, $nm_coa_pc, 'Pemakaian Petty Cash ' . $nama_pc . ' - ' . $item_payment->no_doc, 0, $sum_expense);
+							$addRow($coa_pc, $nm_coa_pc, 'Pengisian Petty Cash ' . $nama_pc . ' - ' . $item_payment->no_doc, $sum_expense, 0);
+
+							$ttl_kredit += $sum_expense;
+							$ttl_debit  += $sum_expense;
+						} else {
+							$error_pc[] = 'COA Petty Cash untuk "' . $nama_pc . '" belum diisi di master Petty Cash (dokumen ' . $item_payment->no_doc . ').';
+						}
+
 						$total_bank_main += $sum_expense;
 						$ket_bank[]       = 'Expense ' . $item_payment->no_doc;
 					}
@@ -530,7 +703,167 @@ class Pembayaran_material_model extends BF_Model
 
 			endif;
 
+			// =========================
+			// CASH (PR Cash / tr_pr_non_po)
+			// Debit memakai COA yang diinput di PR:
+			// - pr departemen : rutin_non_planning_detail.coa per item (PR lama: rutin_non_planning_header.coa)
+			// - pr asset      : tran_pr_detail.id_coa
+			// - lainnya / kosong : 1103-01-04 (Uang Muka Pembelian), sama dengan sendigs_finance
+			// =========================
+			if ($item_payment->tipe == 'cash') :
+
+				$get_cash = $this->db->get_where('tr_pr_non_po', ['no_non_po' => $item_payment->no_doc])->row();
+
+				// Bagian debit: [no_coa => nilai]. PR Departemen bisa punya COA berbeda per item,
+				// nilainya dibagi proporsional terhadap jumlah dokumen yang dibayar.
+				$amount      = (float) $item_payment->jumlah;
+				$default_coa = '1103-01-04';
+				$ket_cash    = (!empty($item_payment->keperluan)) ? $item_payment->keperluan : 'Cash : ' . $item_payment->no_doc;
+
+				// Baris debit: satu baris per item PR (item dengan COA sama tidak digabung)
+				// [ ['coa' => ..., 'ket' => ..., 'nilai' => ...], ... ]
+				$debit_rows = [];
+
+				if (!empty($get_cash) && $get_cash->jenis_pr == 'pr departemen') {
+					$get_pr_header = $this->db->select('no_pengajuan, coa')->get_where('rutin_non_planning_header', ['no_pr' => $get_cash->no_pr])->row();
+
+					$sum_all = 0;
+					if (!empty($get_pr_header)) {
+						$get_items = $this->db->select('nm_barang, coa, qty, harga')->order_by('id', 'asc')->get_where('rutin_non_planning_detail', ['no_pengajuan' => $get_pr_header->no_pengajuan])->result();
+						foreach ($get_items as $item_pr) {
+							// PR lama: COA item kosong -> pakai COA header PR
+							$coa_item   = (!empty($item_pr->coa)) ? $item_pr->coa : ((!empty($get_pr_header->coa)) ? $get_pr_header->coa : $default_coa);
+							$nilai_item = ((float) $item_pr->qty * (float) $item_pr->harga);
+
+							$debit_rows[] = [
+								'coa'   => $coa_item,
+								'ket'   => trim(strtoupper((string) $item_pr->nm_barang)) . ' - ' . $get_cash->no_pr,
+								'nilai' => $nilai_item
+							];
+							$sum_all += $nilai_item;
+						}
+					}
+
+					if ($sum_all > 0) {
+						// Skala ke jumlah dokumen yang dibayar; sisa pembulatan di baris terakhir
+						$allocated  = 0;
+						$last_index = count($debit_rows) - 1;
+						foreach ($debit_rows as $i => $row_debit) {
+							if ($i === $last_index) {
+								$debit_rows[$i]['nilai'] = round($amount - $allocated, 2);
+							} else {
+								$debit_rows[$i]['nilai'] = round($amount * $row_debit['nilai'] / $sum_all, 2);
+								$allocated += $debit_rows[$i]['nilai'];
+							}
+						}
+					} else {
+						$debit_rows = [];
+					}
+				} elseif (!empty($get_cash) && $get_cash->jenis_pr == 'pr asset') {
+					$get_pr_cash = $this->db->select('id_coa')->get_where('tran_pr_detail', ['no_pr' => $get_cash->no_pr])->row();
+					$debit_rows[] = [
+						'coa'   => (!empty($get_pr_cash->id_coa)) ? $get_pr_cash->id_coa : $default_coa,
+						'ket'   => $ket_cash,
+						'nilai' => $amount
+					];
+				}
+
+				if (empty($debit_rows)) {
+					$debit_rows[] = [
+						'coa'   => $default_coa,
+						'ket'   => $ket_cash,
+						'nilai' => $amount
+					];
+				}
+
+				// Nama COA (sekali query untuk semua baris)
+				$list_coa_cash = array_values(array_unique(array_column($debit_rows, 'coa')));
+				$map_nm_coa    = [];
+				$this->accounting->select('a.no_perkiraan, a.nama');
+				$this->accounting->from('coa_master a');
+				$this->accounting->where_in('a.no_perkiraan', $list_coa_cash);
+				foreach ($this->accounting->get()->result() as $row_coa) {
+					$map_nm_coa[$row_coa->no_perkiraan] = $row_coa->nama;
+				}
+
+				foreach ($debit_rows as $row_debit) {
+					if ($row_debit['nilai'] <= 0) {
+						continue;
+					}
+
+					$addRow(
+						$row_debit['coa'],
+						(isset($map_nm_coa[$row_debit['coa']])) ? $map_nm_coa[$row_debit['coa']] : $row_debit['coa'],
+						$row_debit['ket'],
+						$row_debit['nilai'],
+						0
+					);
+
+					$ttl_debit       += $row_debit['nilai'];
+					$total_bank_main += $row_debit['nilai'];
+				}
+
+				if ($amount > 0) {
+					$ket_bank[] = 'Cash ' . $item_payment->no_doc;
+				}
+
+			endif;
+
 		endforeach;
+
+		$ppn_pending = 0;
+
+		// =========================
+		// PAJAK: PPN (debit) & PPh (kredit)
+		// =========================
+		$coa_ppn = '1107-01-06';
+		$coa_pph_map = [
+			'3' => '2103-01-02', // PPh 21
+			'1' => '2103-01-03', // PPh 23
+			'2' => '2103-01-04', // PPh 4(2)
+		];
+		$ket_pph_map = [
+			'3' => 'PPh 21',
+			'1' => 'PPh 23',
+			'2' => 'PPh 4(2)',
+		];
+
+		$list_coa_pajak = array_merge([$coa_ppn], array_values($coa_pph_map));
+		$this->accounting->select('a.no_perkiraan, a.nama');
+		$this->accounting->from('coa_master a');
+		$this->accounting->where_in('a.no_perkiraan', $list_coa_pajak);
+		$map_nm_pajak = [];
+		$q_pajak = $this->accounting->get();
+		if ($q_pajak) {
+			foreach ($q_pajak->result() as $r_pajak) {
+				$map_nm_pajak[$r_pajak->no_perkiraan] = $r_pajak->nama;
+			}
+		}
+
+		// Jurnal PPN dan PPh dibuat per item (per dokumen), tidak dijumlahkan
+		foreach ($ppn_rows as $row_ppn) {
+			$addRow($coa_ppn, $map_nm_pajak[$coa_ppn] ?? 'PPN', 'PPN : ' . $row_ppn['no_doc'], $row_ppn['nilai'], 0);
+		}
+
+		// Jalur PO: PPh dikelompokkan per jenis (tanpa nomor dokumen), seperti sebelumnya
+		if ($is_jalur_po) {
+			$pph_group = [];
+			foreach ($pph_rows as $row_pph) {
+				$pph_group[$row_pph['tipe_pph']] = ($pph_group[$row_pph['tipe_pph']] ?? 0) + $row_pph['nilai'];
+			}
+			$pph_rows = [];
+			foreach ($pph_group as $tipe_pph_group => $nilai_pph_group) {
+				$pph_rows[] = ['no_doc' => '', 'tipe_pph' => $tipe_pph_group, 'nilai' => $nilai_pph_group];
+			}
+		}
+
+		foreach ($pph_rows as $row_pph) {
+			if (!isset($coa_pph_map[$row_pph['tipe_pph']])) {
+				continue;
+			}
+			$coa_p = $coa_pph_map[$row_pph['tipe_pph']];
+			$addRow($coa_p, $map_nm_pajak[$coa_p] ?? $ket_pph_map[$row_pph['tipe_pph']], $ket_pph_map[$row_pph['tipe_pph']] . ($row_pph['no_doc'] !== '' ? ' : ' . $row_pph['no_doc'] : ''), 0, $row_pph['nilai']);
+		}
 
 		// =========================
 		// BARIS GLOBAL (CUMA SEKALI)
@@ -573,10 +906,12 @@ class Pembayaran_material_model extends BF_Model
 			$ttl_kredit += $admin_credit;
 		}
 
+		// Total dihitung dari baris yang benar-benar ditampilkan
 		$response = [
 			'hasil_jurnal' => $hasil_jurnal,
-			'ttl_debit'    => $ttl_debit,
-			'ttl_kredit'   => $ttl_kredit
+			'ttl_debit'    => $acc_debit,
+			'ttl_kredit'   => $acc_kredit,
+			'error'        => implode("\n", $error_pc)
 		];
 
 		echo json_encode($response);

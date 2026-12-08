@@ -126,6 +126,17 @@ class Expense extends Admin_Controller
 	}
 
 	// kasbon save
+	// Hitung ulang total detail (qty x harga) dan set sebagai nominal kasbon. Return total.
+	private function sync_kasbon_total($no_doc)
+	{
+		$this->db->query('UPDATE tr_pr_detail_kasbon SET total_harga = qty * harga WHERE id_kasbon = ?', [$no_doc]);
+		$row = $this->db->select('COALESCE(SUM(total_harga), 0) as total')->get_where('tr_pr_detail_kasbon', ['id_kasbon' => $no_doc])->row();
+		$total = (float) $row->total;
+		$this->db->update('tr_kasbon', ['jumlah_kasbon' => $total], ['no_doc' => $no_doc]);
+
+		return $total;
+	}
+
 	public function kasbon_save()
 	{
 		$id             	= $this->input->post("id");
@@ -149,6 +160,12 @@ class Expense extends Admin_Controller
 		$doc_pr				= $this->input->post("doc_pr");
 		$to_doc_pr			= $this->input->post("to_doc_pr");
 		$metode_pembayaran	= 1;
+
+		// No. PR Non PO wajib dipilih, nominal kasbon dihitung dari detail PR
+		if (empty($no_pr)) {
+			echo json_encode(['save' => false, 'id' => $id]);
+			return;
+		}
 
 		$this->db->trans_begin();
 		$upload_dir = './uploads/expense/';
@@ -384,6 +401,12 @@ class Expense extends Admin_Controller
 				print_r($this->db->last_query());
 				exit;
 			}
+
+			if ($this->sync_kasbon_total($no_doc) <= 0) {
+				$this->db->trans_rollback();
+				echo json_encode(['save' => false, 'id' => $id]);
+				return;
+			}
 			// print_r($this->db->last_query());
 			// exit;
 			if ($this->db->trans_status() === FALSE) {
@@ -528,6 +551,12 @@ class Expense extends Admin_Controller
 					$this->db->update_batch('material_planning_base_on_produksi_detail', $arrUpdateDetail, 'id');
 				}
 			}
+			if ($this->sync_kasbon_total($no_doc) <= 0) {
+				$this->db->trans_rollback();
+				echo json_encode(['save' => false, 'id' => $id]);
+				return;
+			}
+
 			// if (is_numeric($id)) {
 			// 	$result = TRUE;
 			// } else {
@@ -642,10 +671,12 @@ class Expense extends Admin_Controller
 					a.nama = '" . $nama . "' AND
 					a.departement = '" . $departement . "' AND
 					a.status = 3 AND
-					(SELECT COUNT(aa.id) FROM tr_expense_detail aa WHERE aa.id_kasbon = a.no_doc) <= 0
+					(SELECT COUNT(aa.id) FROM tr_expense_detail aa WHERE aa.id_kasbon = a.no_doc) <= 0 AND
+					NOT EXISTS (SELECT 1 FROM tr_pr_detail_kasbon pd WHERE pd.id_kasbon = a.no_doc)
 				) OR
 				(
 					a.id_pr IS NOT NULL AND
+					NOT EXISTS (SELECT 1 FROM tr_pr_detail_kasbon pd WHERE pd.id_kasbon = a.no_doc) AND
 					a.status = 3 AND
 					(SELECT COUNT(aa.id) FROM tr_expense_detail aa JOIN tr_expense ab ON ab.no_doc = aa.no_doc WHERE aa.id_kasbon = a.no_doc AND ab.pettycash IS NULL) <= 0
 				)
@@ -864,84 +895,6 @@ class Expense extends Admin_Controller
 		$this->template->render('index');
 	}
 
-	// export excel list expense
-	public function download_excel($mode = '')
-	{
-		set_time_limit(0);
-		ini_set('memory_limit', '1024M');
-		$this->load->library("PHPExcel");
-
-		$objPHPExcel = new PHPExcel();
-
-		$whiteCenterBold = whiteCenterBold();
-		$mainTitle       = mainTitle();
-		$tableBodyCenter = tableBodyCenter();
-		$tableBodyLeft   = tableBodyLeft();
-
-		$sheet = $objPHPExcel->getActiveSheet();
-
-		$headers   = array('#', 'NO DOKUMEN', 'TANGGAL', 'NAMA', 'JENIS', 'APPROVAL', 'APPROVAL DATE', 'KETERANGAN', 'STATUS');
-		$Col_Akhir = getColsChar(count($headers));
-
-		$sheet->setCellValue('A1', 'EXPENSE REPORT');
-		$sheet->getStyle('A1:' . $Col_Akhir . '2')->applyFromArray($mainTitle);
-		$sheet->mergeCells('A1:' . $Col_Akhir . '2');
-
-		$headRow = 4;
-		foreach ($headers as $i => $title) {
-			$Cols = getColsChar($i + 1);
-			$sheet->getColumnDimension($Cols)->setAutoSize(true);
-			$sheet->setCellValue($Cols . $headRow, $title);
-			$sheet->getStyle($Cols . $headRow)->applyFromArray($whiteCenterBold);
-		}
-
-		if ($mode === 'all') {
-			// sama dengan halaman Expense Report List (semua user)
-			$dataResult = $this->Expense_model->GetListData();
-		} else {
-			// sama dengan halaman index (milik user login)
-			$dataResult = $this->Expense_model->GetListData(array('nama' => $this->auth->user_name(), 'pettycash' => null, 'exp_pib' => null));
-		}
-		$row = $headRow;
-		$no  = 0;
-		if (!empty($dataResult)) {
-			foreach ($dataResult as $record) {
-				$no++;
-				$row++;
-				$tgl_doc  = (!empty($record->tgl_doc) && $record->tgl_doc != '0000-00-00') ? date('d M Y', strtotime($record->tgl_doc)) : '-';
-				$app_date = (!empty($record->approved_on) && $record->approved_on != '0000-00-00 00:00:00') ? date('d M Y H:i', strtotime($record->approved_on)) : '-';
-				$values = array(
-					$no,
-					$record->no_doc,
-					$tgl_doc,
-					($record->nmuser ?: $record->nama),
-					(($record->pettycash != null) ? 'Pettycash' : 'Expense'),
-					($record->nmapproval ?: '-'),
-					$app_date,
-					$record->informasi,
-					(isset($this->status[$record->status]) ? $this->status[$record->status] : $record->status),
-				);
-				foreach ($values as $i => $val) {
-					$Cols = getColsChar($i + 1);
-					$sheet->setCellValueExplicit($Cols . $row, $val, PHPExcel_Cell_DataType::TYPE_STRING);
-					$sheet->getStyle($Cols . $row)->applyFromArray(in_array($i, array(0, 2, 4, 6, 8)) ? $tableBodyCenter : $tableBodyLeft);
-				}
-			}
-		}
-
-		$sheet->setTitle('Expense Report');
-		$objWriter = PHPExcel_IOFactory::createWriter($objPHPExcel, 'Excel5');
-		ob_end_clean();
-		header("Last-Modified: " . gmdate("D, d M Y H:i:s") . " GMT");
-		header("Cache-Control: no-store, no-cache, must-revalidate");
-		header("Cache-Control: post-check=0, pre-check=0", false);
-		header("Pragma: no-cache");
-		header('Content-Type: application/vnd.ms-excel');
-		header('Content-Disposition: attachment;filename="expense-report-' . date('YmdHis') . '.xls"');
-		$objWriter->save("php://output");
-		exit;
-	}
-
 	// create
 	public function create()
 	{
@@ -964,6 +917,10 @@ class Expense extends Admin_Controller
 	public function edit($id)
 	{
 		$data 			= $this->Expense_model->GetDataHeader($id);
+		if ($this->is_report_expense($data)) {
+			$this->render_report_form($data, '');
+			return;
+		}
 		$data_detail	= $this->Expense_model->GetDataDetail($data->no_doc);
 		$data_budget 	= $this->All_model->GetComboBudget('', 'EXPENSE', date('Y'));
 		$data_pc 		= $this->All_model->GetPettyCashCombo();
@@ -987,6 +944,10 @@ class Expense extends Admin_Controller
 	public function view($id)
 	{
 		$data = $this->Expense_model->GetDataHeader($id);
+		if ($this->is_report_expense($data)) {
+			$this->render_report_form($data, 'view');
+			return;
+		}
 		$data_detail	= $this->Expense_model->GetDataDetail($data->no_doc);
 		$data_budget = $this->All_model->GetComboBudget('', 'EXPENSE', date('Y'));
 		$data_pc = $this->All_model->GetPettyCashCombo();
@@ -1009,6 +970,865 @@ class Expense extends Admin_Controller
 		$this->template->page_icon('fa fa-list');
 		$this->template->render('form');
 	}
+	// =====================================================================
+	// Monitoring Lebih Expense (Reimburse ke Karyawan)
+	// Expense dari kasbon dengan realisasi > kasbon (kurang_bayar > 0),
+	// dipantau dari Request Payment sampai Pembayaran.
+	// =====================================================================
+	public function monitoring_lebih_expense()
+	{
+		$this->auth->restrict('Monitoring_Lebih_Expense.View');
+
+		$this->template->page_icon('fa fa-money');
+		$this->template->title('Monitoring Lebih Expense (Reimburse ke Karyawan)');
+		$this->template->render('monitoring_lebih_expense');
+	}
+
+	public function get_monitoring_lebih_expense()
+	{
+		if (!has_permission('Monitoring_Lebih_Expense.View')) {
+			echo json_encode(['data' => [], 'counts' => ['belum' => 0, 'approval' => 0, 'bayar' => 0, 'selesai' => 0]]);
+			return;
+		}
+
+		$sql = "
+			SELECT
+				a.id, a.no_doc, a.id_kasbon, a.informasi, a.nama, a.tgl_doc, a.approved_on,
+				a.kurang_bayar, a.status, a.sts_reject, a.sts_reject_manage, a.reject_reason,
+				u.nm_lengkap,
+				(SELECT rp.status FROM request_payment rp WHERE rp.no_doc = a.no_doc AND rp.tipe = 'expense' ORDER BY rp.id DESC LIMIT 1) AS rp_status,
+				(SELECT rp.app_checker FROM request_payment rp WHERE rp.no_doc = a.no_doc AND rp.tipe = 'expense' ORDER BY rp.id DESC LIMIT 1) AS rp_checker,
+				(SELECT pa.status FROM payment_approve pa WHERE pa.no_doc = a.no_doc AND pa.tipe = 'expense' ORDER BY pa.created_on DESC LIMIT 1) AS pa_status,
+				(SELECT pa.id FROM payment_approve pa WHERE pa.no_doc = a.no_doc AND pa.tipe = 'expense' ORDER BY pa.created_on DESC LIMIT 1) AS pa_id,
+				(SELECT pa.id_payment FROM payment_approve pa WHERE pa.no_doc = a.no_doc AND pa.tipe = 'expense' ORDER BY pa.created_on DESC LIMIT 1) AS pa_id_payment,
+				(SELECT pa.tgl_bayar FROM payment_approve pa WHERE pa.no_doc = a.no_doc AND pa.tipe = 'expense' ORDER BY pa.created_on DESC LIMIT 1) AS pa_tgl_bayar
+			FROM tr_expense a
+			LEFT JOIN users u ON u.username = a.nama
+			WHERE a.kurang_bayar > 0
+				AND a.id_kasbon IS NOT NULL AND a.id_kasbon <> ''
+				AND a.status IN (1, 2, 3)
+				AND (a.pettycash IS NULL OR a.pettycash = '')
+				AND a.exp_pib IS NULL
+				AND a.exp_inv_po IS NULL
+		";
+		$params = [];
+		// Tanpa akses Expense List: hanya dokumen milik sendiri
+		if (!has_permission('Expense_List.View')) {
+			$sql .= " AND a.nama = ?";
+			$params[] = $this->auth->user_name();
+		}
+		$sql .= " ORDER BY a.id DESC";
+
+		$query = $this->db->query($sql, $params);
+		$rows = $query ? $query->result() : [];
+
+		$counts = ['belum' => 0, 'approval' => 0, 'bayar' => 0, 'selesai' => 0];
+		$data = [];
+		foreach ($rows as $row) {
+			$no_ref = '-';
+			$keterangan = '-';
+
+			if ($row->pa_status !== null && (string) $row->pa_status === '2') {
+				$stage = 'selesai';
+				$badge = '<span class="badge bg-green"><i class="fa fa-check"></i> Sudah Dibayar</span>';
+				$no_ref = !empty($row->pa_id_payment) ? $row->pa_id_payment : $row->pa_id;
+				$keterangan = !empty($row->pa_tgl_bayar) ? 'Dibayar ' . date('d M Y', strtotime($row->pa_tgl_bayar)) : '-';
+			} elseif ($row->pa_status !== null) {
+				$stage = 'bayar';
+				$badge = '<span class="badge bg-purple"><i class="fa fa-hourglass-half"></i> Menunggu Pembayaran</span>';
+				$no_ref = $row->pa_id;
+			} elseif ($row->rp_status !== null) {
+				$stage = 'approval';
+				$badge = '<span class="badge bg-blue"><i class="fa fa-hourglass-half"></i> Menunggu Approval Request Payment</span>';
+				$keterangan = ((string) $row->rp_checker === '1') ? 'Disetujui checker, menunggu management' : 'Menunggu approval checker';
+			} elseif ((string) $row->status === '3') {
+				// mode langsung: reimburse sudah dijurnal ke bank saat approve
+				$stage = 'selesai';
+				$badge = '<span class="badge bg-green"><i class="fa fa-check"></i> Selesai (dibayar saat approve)</span>';
+			} else {
+				$stage = 'belum';
+				$badge = '<span class="badge bg-yellow"><i class="fa fa-clock-o"></i> Menunggu Diajukan Finance</span>';
+				if ((string) $row->sts_reject === '1' || (string) $row->sts_reject_manage === '1') {
+					$badge .= '<br><span class="badge bg-red" style="margin-top:3px;"><i class="fa fa-times-circle"></i> Ditolak di Request Payment</span>';
+					$keterangan = !empty($row->reject_reason) ? htmlspecialchars($row->reject_reason) : '-';
+				}
+			}
+
+			$counts[$stage]++;
+			$tgl_approval = !empty($row->approved_on) ? date('d M Y', strtotime($row->approved_on)) : (!empty($row->tgl_doc) ? date('d M Y', strtotime($row->tgl_doc)) : '-');
+
+			$data[] = [
+				'stage' => $stage,
+				'id' => (int) $row->id,
+				'no_doc' => htmlspecialchars($row->no_doc),
+				'no_kasbon' => htmlspecialchars($row->id_kasbon),
+				'nama' => htmlspecialchars(!empty($row->nm_lengkap) ? $row->nm_lengkap : $row->nama),
+				'informasi' => htmlspecialchars((string) $row->informasi),
+				'tgl_approval' => $tgl_approval,
+				'kurang_bayar' => (float) $row->kurang_bayar,
+				'status' => $badge,
+				'no_ref' => htmlspecialchars((string) $no_ref),
+				'keterangan' => $keterangan
+			];
+		}
+
+		echo json_encode(['data' => $data, 'counts' => $counts]);
+	}
+
+	// =====================================================================
+	// Expense Report berdasarkan Kasbon (realisasi per item PR Non PO)
+	// =====================================================================
+
+	// Approve Expense Report kasbon: posting jurnal + update status (satu transaksi)
+	private function approve_expense_report($expense)
+	{
+		$fail = function ($message) use ($expense) {
+			echo json_encode(['save' => false, 'id' => $expense->id, 'message' => $message]);
+		};
+
+		if ((string) $expense->status !== '0') {
+			return $fail('Dokumen sudah diproses atau belum diajukan. Muat ulang data.');
+		}
+
+		$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $expense->id_kasbon])->row();
+		if (empty($kasbon)) {
+			return $fail('Kasbon ' . $expense->id_kasbon . ' tidak ditemukan.');
+		}
+
+		$mode = $this->expense_jurnal->mode();
+		$user_name = $this->auth->user_name();
+
+		$this->db->trans_begin();
+		try {
+			// 1) status dokumen
+			if ($mode === Expense_jurnal::MODE_LANGSUNG) {
+				$status = 3; // selesai: sisa sudah dijurnal ke bank, tidak ada request payment / verifikasi
+			} else {
+				$status = ($expense->kurang_bayar > 0) ? 1 : 3; // lebih expense -> Request Payment
+			}
+
+			$update = $this->db->update('tr_expense', [
+				'status' => $status,
+				'st_reject' => '',
+				'approved_by' => $user_name,
+				'approved_on' => date('Y-m-d H:i:s')
+			], ['id' => $expense->id]);
+			if (!$update) {
+				throw new Exception('Gagal memperbarui status dokumen.');
+			}
+			$this->db->update('tr_expense_detail', ['status' => 2], ['no_doc' => $expense->no_doc]);
+
+			// 2) mode langsung + lebih kasbon: catat pengembalian sebagai sudah selesai (supaya tidak muncul sebagai outstanding)
+			if ($mode === Expense_jurnal::MODE_LANGSUNG && (float) $expense->lebih_bayar > 0) {
+				$this->db->insert('tr_pengembalian_expense', [
+					'no_doc' => $expense->no_doc,
+					'transfer_coa_bank' => $expense->transfer_coa_bank,
+					'transfer_tanggal' => date('Y-m-d'),
+					'transfer_jumlah' => (float) $expense->lebih_bayar,
+					'status' => '1',
+					'created_by' => $this->auth->user_id(),
+					'created_date' => date('Y-m-d H:i:s'),
+					'app_by' => $this->auth->user_id(),
+					'app_date' => date('Y-m-d H:i:s')
+				]);
+			}
+
+			// 3) jurnal paling akhir (tabel GL MyISAM tidak bisa di-rollback).
+			//    Lempar Exception bila tidak balance / COA kosong / bank belum dipilih.
+			$this->expense_jurnal->post_approval($expense, $kasbon);
+
+			if ($this->db->trans_status() === false) {
+				throw new Exception('Gagal menyimpan data.');
+			}
+			$this->db->trans_commit();
+		} catch (Exception $e) {
+			$this->db->trans_rollback();
+			return $fail($e->getMessage());
+		}
+
+		simpan_aktifitas($this->managePermission, $expense->id, 'SUKSES, Approve data ' . $expense->id, 1, $this->db->last_query(), 1);
+
+		echo json_encode(['save' => true, 'id' => $expense->id, 'message' => 'Berhasil menyetujui expense.']);
+	}
+
+	// Rincian item kasbon (hasil pilihan PR Non PO di form kasbon)
+	private function get_kasbon_items($no_kasbon)
+	{
+		$query = $this->db->query(
+			"SELECT a.*, IF(b.code IS NULL, a.unit, b.code) AS satuan_name
+			FROM tr_pr_detail_kasbon a
+			LEFT JOIN ms_satuan b ON b.id = a.unit
+			WHERE a.id_kasbon = ?
+			ORDER BY a.id_detail ASC",
+			[$no_kasbon]
+		);
+
+		return $query ? $query->result_array() : [];
+	}
+
+	// Kasbon belum pernah dibuatkan expense report (aturan sama dengan get_kasbon)
+	private function kasbon_report_available($no_kasbon)
+	{
+		$query = $this->db->query(
+			"SELECT COUNT(aa.id) AS jml
+			FROM tr_expense_detail aa
+			JOIN tr_expense ab ON ab.no_doc = aa.no_doc
+			WHERE aa.id_kasbon = ? AND ab.pettycash IS NULL",
+			[$no_kasbon]
+		);
+		$row = $query ? $query->row() : null;
+
+		return ($row && (int) $row->jml === 0);
+	}
+
+	// Dokumen expense dibuat dari form Expense Report (id_expense_detail terisi referensi item kasbon)
+	private function is_report_expense($data)
+	{
+		if (empty($data) || empty($data->id_kasbon) || !empty($data->pettycash)) {
+			return false;
+		}
+
+		$items = $this->get_kasbon_items($data->id_kasbon);
+		if (empty($items)) {
+			return false;
+		}
+		$refs = [];
+		foreach ($items as $item) {
+			$refs[] = (string) $item['id_detail'];
+		}
+
+		if (!$this->db->field_exists('id_pr_detail', 'tr_expense_detail')) {
+			return false;
+		}
+
+		// baris dokumen report ditandai id_pr_detail = id_detail item kasbon
+		$rows = $this->db->select('id_pr_detail')->get_where('tr_expense_detail', ['no_doc' => $data->no_doc])->result_array();
+		foreach ($rows as $row) {
+			if ($row['id_pr_detail'] !== null && in_array((string) $row['id_pr_detail'], $refs, true)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	// pilihan COA expense (sama dengan form expense biasa)
+	private function get_report_coa_options()
+	{
+		$data_coa = $this->Coa_expense_model->GetDataWithJenis('Expense');
+		$coa_array = (!empty($data_coa) && !empty($data_coa->coa)) ? explode(';', $data_coa->coa) : [];
+
+		return $this->All_model->GetListCoa($coa_array);
+	}
+
+	// pilihan COA di form report = daftar COA Expense + COA bawaan/tersimpan tiap item
+	private function report_coa_options($detail_items)
+	{
+		$options = [];
+		foreach ($this->get_report_coa_options() as $no => $label) {
+			if ((string) $no !== '0') {
+				$options[$no] = $label;
+			}
+		}
+
+		foreach ($detail_items as $item) {
+			foreach (['coa', 'coa_default'] as $key) {
+				$code = $item[$key];
+				if ($code !== '' && !isset($options[$code])) {
+					$row = $this->db->get_where(DBACC . '.coa_master', ['no_perkiraan' => $code])->row();
+					$options[$code] = $code . (!empty($row) ? ' - ' . $row->nama : '');
+				}
+			}
+		}
+
+		return $options;
+	}
+
+	// COA bawaan item dari PR (bila ada). Hanya pr departemen yang menyimpan COA di detailnya.
+	private function get_item_default_coa($item)
+	{
+		if (isset($item['tipe_pr']) && $item['tipe_pr'] == 'pr departemen' && !empty($item['id_detail'])) {
+			// kolom coa per item belum tentu ada di semua database
+			if (!$this->db->field_exists('coa', 'rutin_non_planning_detail')) {
+				return '';
+			}
+			$query = $this->db->select('coa')->get_where('rutin_non_planning_detail', ['id' => $item['id_detail']]);
+			$row = $query ? $query->row() : null;
+			if (!empty($row) && !empty($row->coa)) {
+				return $row->coa;
+			}
+		}
+
+		return '';
+	}
+
+	// Susun baris form: kasbon awal + realisasi (default = kasbon, atau data tersimpan saat edit/view)
+	private function build_report_items($kasbon, $no_doc = '')
+	{
+		if (empty($kasbon)) {
+			return [];
+		}
+
+		$items = $this->get_kasbon_items($kasbon->no_doc);
+
+		$saved = [];
+		$files = [];
+		if ($no_doc !== '') {
+			// baris realisasi = baris tanpa id_kasbon, ditandai id_pr_detail (baris kasbon dilewati)
+			foreach ($this->db->get_where('tr_expense_detail', ['no_doc' => $no_doc])->result_array() as $row) {
+				if ($row['id_pr_detail'] !== null && ($row['id_kasbon'] === null || $row['id_kasbon'] === '')) {
+					$saved[(string) $row['id_pr_detail']] = $row;
+				}
+			}
+			if ($this->db->table_exists('tr_expense_detail_file')) {
+				foreach ($this->db->order_by('id', 'ASC')->get_where('tr_expense_detail_file', ['no_doc' => $no_doc])->result() as $file) {
+					$files[$file->id_detail][] = $file;
+				}
+			}
+		}
+
+		$result = [];
+		foreach ($items as $item) {
+			$ref = (string) $item['id_detail'];
+			$qty_kasbon = (float) $item['qty'];
+			$harga_kasbon = (float) $item['harga'];
+			$total_kasbon = (float) $item['total_harga'];
+			$row = isset($saved[$ref]) ? $saved[$ref] : null;
+			$default_coa = $this->get_item_default_coa($item);
+
+			// dokumen tersimpan tanpa baris realisasi berarti item itu tidak terealisasi (0)
+			if ($no_doc !== '') {
+				$qty = $row ? (float) $row['qty'] : 0;
+				$harga = $row ? (float) $row['harga'] : 0;
+			} else {
+				$qty = $qty_kasbon;
+				$harga = $harga_kasbon;
+			}
+
+			$result[] = [
+				'ref' => $ref,
+				'id_detail' => $row ? $row['id'] : '',
+				'deskripsi' => $row ? $row['deskripsi'] : $item['nm_material'],
+				'keterangan' => $row ? $row['keterangan'] : (!empty($item['no_pr']) ? 'No. PR: ' . $item['no_pr'] : ''),
+				'tanggal' => $row ? $row['tanggal'] : (!empty($kasbon->tgl_doc) ? $kasbon->tgl_doc : date('Y-m-d')),
+				'coa' => ($row && !empty($row['coa'])) ? $row['coa'] : $default_coa,
+				'coa_default' => $default_coa,
+				'satuan' => $item['satuan_name'],
+				'qty_kasbon' => $qty_kasbon,
+				'harga_kasbon' => $harga_kasbon,
+				'total_kasbon' => $total_kasbon,
+				'qty' => $qty,
+				'harga' => $harga,
+				'files' => ($row && isset($files[$row['id']])) ? $files[$row['id']] : []
+			];
+		}
+
+		return $result;
+	}
+
+	private function render_report_form($data, $stsview)
+	{
+		$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $data->id_kasbon])->row();
+
+		$this->template->set('data', $data);
+		$detail_items = $this->build_report_items($kasbon, $data->no_doc);
+		$this->template->set('data_kasbon', $kasbon);
+		$this->template->set('detail_items', $detail_items);
+		$this->template->set('option_coa', $this->report_coa_options($detail_items));
+		$this->load->library('expense_jurnal');
+		$this->template->set('kasbon_mode', $this->expense_jurnal->mode());
+		$this->template->set('list_bank', $this->expense_jurnal->bank_options());
+		$this->template->set('status', $this->status);
+		$this->template->set('stsview', $stsview);
+		$this->template->set('files_table_ok', $this->db->table_exists('tr_expense_detail_file'));
+		$this->template->page_icon('fa fa-list');
+		$this->template->render('form_report');
+	}
+
+	// daftar kasbon (punya rincian PR Non PO) yang belum dilaporkan, untuk modal di halaman list
+	public function get_kasbon_report()
+	{
+		if (!has_permission('Expense.Add')) {
+			echo json_encode([]);
+			return;
+		}
+
+		$query = $this->db->query(
+			"SELECT a.id, a.no_doc, a.tgl_doc, a.keperluan, a.keterangan, a.jumlah_kasbon
+			FROM tr_kasbon a
+			WHERE a.status = 3
+			AND EXISTS (SELECT 1 FROM tr_pr_detail_kasbon pd WHERE pd.id_kasbon = a.no_doc)
+			AND NOT EXISTS (
+				SELECT 1 FROM tr_expense_detail aa
+				JOIN tr_expense ab ON ab.no_doc = aa.no_doc
+				WHERE aa.id_kasbon = a.no_doc AND ab.pettycash IS NULL
+			)
+			ORDER BY a.tgl_doc DESC, a.id DESC"
+		);
+
+		echo json_encode($query ? $query->result_array() : []);
+	}
+
+	// form pertanggungjawaban kasbon
+	public function create_report($no_kasbon = '')
+	{
+		$no_kasbon = urldecode($no_kasbon);
+
+		if (!has_permission('Expense.Add')) {
+			echo '<div class="alert alert-danger">Anda tidak memiliki akses untuk membuat Expense Report.</div>';
+			return;
+		}
+
+		// struktur database yang dibutuhkan (lihat sql/expense_report_kasbon_jurnal.sql)
+		if (!$this->db->field_exists('id_pr_detail', 'tr_expense_detail') || !$this->db->field_exists('no_pr', 'tr_expense_detail') || !$this->db->table_exists('tr_expense_detail_file') || !$this->db->field_exists('keterangan_kurang_bayar', 'tr_expense')) {
+			echo '<div class="alert alert-danger">Struktur database belum lengkap untuk Expense Report kasbon (kolom tr_expense_detail.id_pr_detail / no_pr, tr_expense.keterangan_kurang_bayar, atau tabel tr_expense_detail_file). Jalankan sql/expense_report_kasbon_jurnal.sql terlebih dahulu.</div>';
+			return;
+		}
+
+		$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $no_kasbon, 'status' => 3])->row();
+		if (empty($kasbon)) {
+			echo '<div class="alert alert-danger">Kasbon tidak ditemukan atau belum disetujui.</div>';
+			return;
+		}
+		if (!$this->kasbon_report_available($no_kasbon)) {
+			echo '<div class="alert alert-danger">Kasbon ' . htmlspecialchars($no_kasbon) . ' sudah dibuatkan Expense Report.</div>';
+			return;
+		}
+
+		$detail_items = $this->build_report_items($kasbon);
+		if (empty($detail_items)) {
+			echo '<div class="alert alert-danger">Kasbon ini tidak memiliki rincian item PR Non PO.</div>';
+			return;
+		}
+
+		$this->template->set('data_kasbon', $kasbon);
+		$this->template->set('detail_items', $detail_items);
+		$this->template->set('option_coa', $this->report_coa_options($detail_items));
+		$this->load->library('expense_jurnal');
+		$this->template->set('kasbon_mode', $this->expense_jurnal->mode());
+		$this->template->set('list_bank', $this->expense_jurnal->bank_options());
+		$this->template->set('status', $this->status);
+		$this->template->set('stsview', '');
+		$this->template->set('files_table_ok', $this->db->table_exists('tr_expense_detail_file'));
+		$this->template->page_icon('fa fa-list');
+		$this->template->render('form_report');
+	}
+
+	// upload multi file (bon/bukti). Return array nama file; lempar Exception bila ada yang gagal
+	private function upload_report_files($field, &$uploaded)
+	{
+		$names = [];
+		if (empty($_FILES[$field]['name']) || !is_array($_FILES[$field]['name'])) {
+			return $names;
+		}
+
+		$dir = FCPATH . 'uploads/expense/';
+		if (!is_dir($dir)) {
+			@mkdir($dir, 0775, true);
+		}
+
+		$this->load->library('upload');
+		$config = [
+			'upload_path' => $dir,
+			'allowed_types' => 'jpg|jpeg|png|pdf',
+			'max_size' => 10240,
+			'encrypt_name' => true,
+			'remove_spaces' => true
+		];
+
+		$source = $_FILES[$field];
+		foreach ($source['name'] as $i => $name) {
+			if ($name === '' || empty($source['tmp_name'][$i])) {
+				continue;
+			}
+
+			$_FILES['report_single_file'] = [
+				'name' => $name,
+				'type' => $source['type'][$i],
+				'tmp_name' => $source['tmp_name'][$i],
+				'error' => $source['error'][$i],
+				'size' => $source['size'][$i]
+			];
+
+			$this->upload->initialize($config);
+			if ($this->upload->do_upload('report_single_file')) {
+				$info = $this->upload->data();
+				$names[] = $info['file_name'];
+				$uploaded[] = $dir . $info['file_name'];
+			} else {
+				throw new Exception('Gagal upload file "' . $name . '": ' . strip_tags($this->upload->display_errors('', '')));
+			}
+		}
+
+		return $names;
+	}
+
+	// simpan expense report kasbon. Nominal dihitung ulang di server dari rincian kasbon.
+	private function save_expense_report()
+	{
+		$fail = function ($message) {
+			echo json_encode(['save' => false, 'message' => $message]);
+		};
+		$num = function ($value) {
+			return (float) str_replace(',', '', (string) $value);
+		};
+
+		$id = trim((string) $this->input->post('id'));
+		$no_kasbon = trim((string) $this->input->post('no_doc_kasbon'));
+		$informasi = trim((string) $this->input->post('informasi'));
+		$tgl_doc = (string) $this->input->post('tgl_doc');
+
+		if (!$this->db->table_exists('tr_expense_detail_file')) {
+			return $fail('Tabel tr_expense_detail_file belum dibuat. Jalankan sql/create_tr_expense_detail_file.sql terlebih dahulu.');
+		}
+		if (!$this->db->field_exists('id_pr_detail', 'tr_expense_detail') || !$this->db->field_exists('no_pr', 'tr_expense_detail')) {
+			return $fail('Kolom id_pr_detail / no_pr belum ada di tabel tr_expense_detail.');
+		}
+		if (!$this->db->field_exists('keterangan_kurang_bayar', 'tr_expense')) {
+			return $fail('Kolom keterangan_kurang_bayar belum ada di tabel tr_expense. Jalankan sql/expense_report_kasbon_jurnal.sql terlebih dahulu.');
+		}
+		if ($informasi === '') {
+			return $fail('Keterangan laporan expense wajib diisi!');
+		}
+		if ($tgl_doc === '' || !strtotime($tgl_doc)) {
+			return $fail('Tanggal dokumen tidak valid!');
+		}
+
+		// --- validasi dokumen & kasbon ---
+		$expense = null;
+		if ($id !== '') {
+			if (!has_permission('Expense.Manage')) {
+				return $fail('Anda tidak memiliki akses untuk mengubah Expense Report.');
+			}
+			$expense = $this->db->get_where('tr_expense', ['id' => $id])->row();
+			if (empty($expense) || (string) $expense->id_kasbon !== $no_kasbon || !in_array((string) $expense->status, ['0', '9'], true)) {
+				return $fail('Dokumen tidak dapat diubah.');
+			}
+			$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $no_kasbon])->row();
+		} else {
+			if (!has_permission('Expense.Add')) {
+				return $fail('Anda tidak memiliki akses untuk membuat Expense Report.');
+			}
+			$kasbon = $this->db->get_where('tr_kasbon', ['no_doc' => $no_kasbon, 'status' => 3])->row();
+			if (!empty($kasbon) && !$this->kasbon_report_available($no_kasbon)) {
+				return $fail('Kasbon ini sudah dibuatkan Expense Report.');
+			}
+		}
+		if (empty($kasbon)) {
+			return $fail('Kasbon tidak ditemukan atau belum disetujui.');
+		}
+
+		$kasbon_items = $this->get_kasbon_items($no_kasbon);
+		if (empty($kasbon_items)) {
+			return $fail('Kasbon ini tidak memiliki rincian item PR Non PO.');
+		}
+
+		// --- baca isian form per item ---
+		$post_ref = (array) $this->input->post('ref_detail');
+		$post_key = (array) $this->input->post('detail_id');
+		$post_qty = (array) $this->input->post('qty');
+		$post_harga = (array) $this->input->post('harga');
+		$post_deskripsi = (array) $this->input->post('deskripsi');
+		$post_keterangan = (array) $this->input->post('keterangan');
+		$post_tanggal = (array) $this->input->post('tanggal');
+		$post_coa = (array) $this->input->post('coa');
+
+		$allowed_coa = [];
+		foreach ($this->get_report_coa_options() as $no => $label) {
+			$allowed_coa[(string) $no] = true;
+		}
+
+		$index_by_ref = [];
+		foreach ($post_ref as $i => $ref) {
+			$index_by_ref[(string) $ref] = $i;
+		}
+
+		$no_doc_existing = $expense ? $expense->no_doc : '';
+		$total_kasbon = 0;
+		$total_expense = 0;
+		$lines = [];
+		$missing_proof = [];
+		foreach ($kasbon_items as $item) {
+			$ref = (string) $item['id_detail'];
+			if (!isset($index_by_ref[$ref])) {
+				return $fail('Rincian item kasbon tidak lengkap, silakan muat ulang form.');
+			}
+			$i = $index_by_ref[$ref];
+			$key = isset($post_key[$i]) ? (string) $post_key[$i] : '';
+
+			// kolom qty & harga di tr_expense_detail bertipe bilangan bulat
+			$qty = round($num(isset($post_qty[$i]) ? $post_qty[$i] : 0));
+			$harga = round($num(isset($post_harga[$i]) ? $post_harga[$i] : 0));
+			if ($qty < 0 || $harga < 0) {
+				return $fail('Qty dan harga realisasi tidak boleh negatif!');
+			}
+			$expense_line = $qty * $harga;
+
+			// COA expense per item (tujuan debit jurnal)
+			$coa_line = isset($post_coa[$i]) ? trim((string) $post_coa[$i]) : '';
+			$default_coa = $this->get_item_default_coa($item);
+			if ($expense_line > 0) {
+				if ($coa_line === '' || $coa_line === '0') {
+					return $fail('Pilih Akun COA untuk item: ' . $item['nm_material']);
+				}
+				if (!isset($allowed_coa[$coa_line]) && $coa_line !== $default_coa) {
+					return $fail('Akun COA tidak valid untuk item: ' . $item['nm_material']);
+				}
+			}
+
+			$tanggal = isset($post_tanggal[$i]) ? $post_tanggal[$i] : '';
+			$tanggal = ($tanggal !== '' && strtotime($tanggal)) ? date('Y-m-d', strtotime($tanggal)) : date('Y-m-d', strtotime($tgl_doc));
+
+			$kept = array_values(array_filter((array) $this->input->post('existing_files_' . $key)));
+			$has_new = (!empty($_FILES['doc_files_' . $key]['name']) && is_array($_FILES['doc_files_' . $key]['name']) && $_FILES['doc_files_' . $key]['name'][0] !== '');
+			$has_existing = false;
+			if ($expense && !empty($kept)) {
+				$existing_detail = $this->db->where('id_kasbon IS NULL', null, false)->get_where('tr_expense_detail', ['no_doc' => $no_doc_existing, 'id_pr_detail' => $ref])->row();
+				if (!empty($existing_detail)) {
+					$has_existing = $this->db->where('no_doc', $no_doc_existing)->where('id_detail', $existing_detail->id)->where_in('id', $kept)->count_all_results('tr_expense_detail_file') > 0;
+				}
+			}
+
+			$deskripsi = trim(isset($post_deskripsi[$i]) ? (string) $post_deskripsi[$i] : '');
+			if ($deskripsi === '') {
+				$deskripsi = $item['nm_material'];
+			}
+			if ($expense_line > 0 && !$has_new && !$has_existing) {
+				$missing_proof[] = $deskripsi;
+			}
+
+			$lines[] = [
+				'ref' => $ref,
+				'key' => $key,
+				'deskripsi' => $deskripsi,
+				'keterangan' => isset($post_keterangan[$i]) ? (string) $post_keterangan[$i] : '',
+				'tanggal' => $tanggal,
+				'qty' => $qty,
+				'harga' => $harga,
+				'expense' => $expense_line,
+				'coa' => $coa_line,
+				'no_pr' => isset($item['no_pr']) ? $item['no_pr'] : null,
+				'kasbon' => (float) $item['total_harga'],
+				'kasbon_qty' => (float) $item['qty'],
+				'kasbon_harga' => (float) $item['harga'],
+				'kasbon_nama' => $item['nm_material'],
+				'kept' => $kept
+			];
+
+			$total_kasbon += (float) $item['total_harga'];
+			$total_expense += $expense_line;
+		}
+
+		$total_kasbon = round($total_kasbon, 2);
+		$total_expense = round($total_expense, 2);
+
+		if ($total_expense <= 0) {
+			return $fail('Total realisasi pengeluaran harus lebih dari 0!');
+		}
+		if (!empty($missing_proof)) {
+			return $fail('Bon / Bukti wajib dilampirkan untuk setiap item yang ada realisasinya. Belum ada bukti pada: ' . implode(', ', $missing_proof));
+		}
+
+		// --- selisih kasbon vs realisasi ---
+		$selisih = round($total_kasbon - $total_expense, 2);
+		$lebih_bayar = ($selisih > 0) ? $selisih : null;
+		$kurang_bayar = ($selisih < 0) ? abs($selisih) : null;
+
+		$this->load->library('expense_jurnal');
+		$mode = $this->expense_jurnal->mode();
+
+		// mode langsung: rekening bank untuk sisa kasbon / reimburse dipilih di form
+		$transfer_bank = null;
+		if ($mode === Expense_jurnal::MODE_LANGSUNG && $selisih != 0) {
+			$transfer_bank = trim((string) $this->input->post('transfer_coa_bank'));
+			if ($transfer_bank === '' || !array_key_exists($transfer_bank, $this->expense_jurnal->bank_options())) {
+				return $fail(($selisih > 0) ? 'Pilih rekening bank penerima pengembalian kelebihan kasbon!' : 'Pilih rekening bank pembayaran reimburse!');
+			}
+		}
+
+		// Lebih kasbon (mode verifikasi): pengembalian selalu Transfer Bank.
+		// Bukti transfer diupload belakangan di menu Pengembalian Expense, bukan di form ini.
+		$pengembalian = ($selisih > 0 && $mode === Expense_jurnal::MODE_VERIFIKASI) ? '2' : '';
+
+		// --- simpan ---
+		$uploaded = [];
+		$remove_after_commit = [];
+		$user_name = $this->auth->user_name();
+		$data_user = $this->db->get_where('users', ['id_user' => $this->auth->user_id()])->row();
+
+		$this->db->trans_begin();
+		try {
+			// bukti pengembalian lama (bila ada) dibiarkan apa adanya
+			$bukti_lama = ($expense && !empty($expense->bukti_pengembalian)) ? $expense->bukti_pengembalian : null;
+
+			$header = [
+				'tgl_doc' => date('Y-m-d', strtotime($tgl_doc)),
+				'informasi' => $informasi,
+				'bank_id' => $this->input->post('bank_id'),
+				'accnumber' => $this->input->post('accnumber'),
+				'accname' => $this->input->post('accname'),
+				'jumlah' => $total_expense,
+				'tipe_pengembalian' => $pengembalian,
+				'tipe_penggantian' => '',
+				'bukti_pengembalian' => $bukti_lama,
+				'lebih_bayar' => $lebih_bayar,
+				'kurang_bayar' => $kurang_bayar,
+				'id_kasbon' => $no_kasbon,
+				'transfer_coa_bank' => $transfer_bank,
+				'status' => 0
+			];
+			if ($this->db->field_exists('total_kasbon', 'tr_expense')) {
+				$header['total_kasbon'] = $total_kasbon;
+			}
+			// alasan lebih expense (hanya disimpan bila realisasi > kasbon)
+			$ket_kurang = trim((string) $this->input->post('keterangan_kurang_bayar'));
+			$header['keterangan_kurang_bayar'] = ($kurang_bayar !== null && $ket_kurang !== '') ? $ket_kurang : null;
+
+			if ($expense) {
+				$no_doc = $expense->no_doc;
+				$header['st_reject'] = null;
+				$header['modified_by'] = $user_name;
+				$header['modified_on'] = date('Y-m-d H:i:s');
+				if (!$this->db->update('tr_expense', $header, ['id' => $expense->id])) {
+					throw new Exception('Gagal memperbarui dokumen expense.');
+				}
+				$id = $expense->id;
+			} else {
+				$no_doc = $this->All_model->GetAutoGenerate('format_expense');
+				$header['no_doc'] = $no_doc;
+				$header['departement'] = !empty($data_user) ? $data_user->department_id : '';
+				$header['nama'] = $user_name;
+				$header['approval'] = $this->input->post('approval');
+				$header['pettycash'] = null;
+				$header['bon_bukti'] = '';
+				$header['created_by'] = $user_name;
+				$header['created_on'] = date('Y-m-d H:i:s');
+				if (!$this->db->insert('tr_expense', $header)) {
+					throw new Exception('Gagal menyimpan dokumen expense.');
+				}
+				$id = $this->db->insert_id();
+			}
+
+			// Bentuk data sama dengan expense kasbon lama (dibaca jurnal & request payment):
+			//  - baris kasbon   : id_kasbon terisi, kasbon = nilai kasbon, expense = 0   (kredit akun kasbon)
+			//  - baris realisasi: id_kasbon kosong, kasbon = 0, expense = realisasi      (debit akun expense)
+			// Keduanya ditandai id_pr_detail = id item kasbon agar form bisa dibentuk ulang.
+			$kasbon_coa = !empty($kasbon->coa) ? $kasbon->coa : '';
+			$kasbon_tanggal = !empty($kasbon->tgl_doc) ? $kasbon->tgl_doc : date('Y-m-d', strtotime($tgl_doc));
+
+			$save_row = function ($existing, $row) use ($user_name) {
+				if ($existing) {
+					$row['modified_by'] = $user_name;
+					$row['modified_on'] = date('Y-m-d H:i:s');
+					if (!$this->db->update('tr_expense_detail', $row, ['id' => $existing->id])) {
+						throw new Exception('Gagal memperbarui rincian expense.');
+					}
+					return $existing->id;
+				}
+				$row['created_by'] = $user_name;
+				$row['created_on'] = date('Y-m-d H:i:s');
+				if (!$this->db->insert('tr_expense_detail', $row)) {
+					throw new Exception('Gagal menyimpan rincian expense.');
+				}
+				return $this->db->insert_id();
+			};
+
+			foreach ($lines as $line) {
+				// 1) baris kasbon
+				$existing_kasbon = $this->db->get_where('tr_expense_detail', ['no_doc' => $no_doc, 'id_pr_detail' => $line['ref'], 'id_kasbon' => $no_kasbon])->row();
+				$save_row($existing_kasbon, [
+					'no_doc' => $no_doc,
+					'deskripsi' => $line['kasbon_nama'],
+					'keterangan' => !empty($line['no_pr']) ? 'No. PR: ' . $line['no_pr'] : '',
+					'qty' => $line['kasbon_qty'],
+					'harga' => $line['kasbon_harga'],
+					'total_harga' => $line['kasbon'],
+					'kasbon' => $line['kasbon'],
+					'expense' => 0,
+					'status' => 1,
+					'tanggal' => $kasbon_tanggal,
+					'coa' => $kasbon_coa,
+					'id_kasbon' => $no_kasbon,
+					'id_pr_detail' => $line['ref'],
+					'no_pr' => $line['no_pr']
+				]);
+
+				// 2) baris realisasi (hanya bila ada realisasi)
+				$existing = $this->db->where('id_kasbon IS NULL', null, false)->get_where('tr_expense_detail', ['no_doc' => $no_doc, 'id_pr_detail' => $line['ref']])->row();
+
+				if ($line['expense'] <= 0) {
+					if ($existing) {
+						foreach ($this->db->get_where('tr_expense_detail_file', ['no_doc' => $no_doc, 'id_detail' => $existing->id])->result() as $old_file) {
+							$remove_after_commit[] = FCPATH . 'uploads/expense/' . basename($old_file->doc_file);
+						}
+						$this->db->delete('tr_expense_detail_file', ['no_doc' => $no_doc, 'id_detail' => $existing->id]);
+						$this->db->delete('tr_expense_detail', ['id' => $existing->id]);
+					}
+					continue;
+				}
+
+				$detail_pk = $save_row($existing, [
+					'no_doc' => $no_doc,
+					'deskripsi' => $line['deskripsi'],
+					'keterangan' => $line['keterangan'],
+					'qty' => $line['qty'],
+					'harga' => $line['harga'],
+					'total_harga' => $line['expense'],
+					'kasbon' => 0,
+					'expense' => $line['expense'],
+					'status' => 1,
+					'tanggal' => $line['tanggal'],
+					'coa' => $line['coa'],
+					'id_kasbon' => null,
+					'id_pr_detail' => $line['ref'],
+					'no_pr' => $line['no_pr']
+				]);
+
+				// lampiran lama yang dihapus user
+				$this->db->where('no_doc', $no_doc)->where('id_detail', $detail_pk);
+				if (!empty($line['kept'])) {
+					$this->db->where_not_in('id', $line['kept']);
+				}
+				foreach ($this->db->get('tr_expense_detail_file')->result() as $old_file) {
+					$remove_after_commit[] = FCPATH . 'uploads/expense/' . basename($old_file->doc_file);
+					$this->db->delete('tr_expense_detail_file', ['id' => $old_file->id]);
+				}
+
+				// lampiran baru
+				$new_files = $this->upload_report_files('doc_files_' . $line['key'], $uploaded);
+				foreach ($new_files as $file_name) {
+					$this->db->insert('tr_expense_detail_file', [
+						'no_doc' => $no_doc,
+						'id_detail' => $detail_pk,
+						'doc_file' => $file_name,
+						'created_by' => $user_name
+					]);
+				}
+
+				// doc_file (kompatibilitas tampilan lama) = lampiran pertama
+				$first_file = $this->db->order_by('id', 'ASC')->get_where('tr_expense_detail_file', ['no_doc' => $no_doc, 'id_detail' => $detail_pk], 1)->row();
+				$this->db->update('tr_expense_detail', ['doc_file' => $first_file ? $first_file->doc_file : ''], ['id' => $detail_pk]);
+			}
+
+			if ($this->db->trans_status() === false) {
+				throw new Exception('Gagal menyimpan data ke database.');
+			}
+			$this->db->trans_commit();
+		} catch (Exception $e) {
+			$this->db->trans_rollback();
+			foreach ($uploaded as $file_path) {
+				@unlink($file_path);
+			}
+			return $fail($e->getMessage());
+		}
+
+		foreach ($remove_after_commit as $file_path) {
+			@unlink($file_path);
+		}
+
+		echo json_encode(['save' => true, 'id' => $id, 'no_doc' => $no_doc]);
+	}
+
 	// print
 	public function expense_print($id)
 	{
@@ -1068,6 +1888,10 @@ class Expense extends Admin_Controller
 	public function approval($id)
 	{
 		$data 			= $this->Expense_model->GetDataHeader($id);
+		if ($this->is_report_expense($data)) {
+			$this->render_report_form($data, 'approval');
+			return;
+		}
 		$data_detail 	= $this->Expense_model->GetDataDetail($data->no_doc);
 		$data_budget 	= $this->All_model->GetComboBudget('', 'EXPENSE', date('Y'));
 		$get_exp_kasbon = $this->db->select('id_kasbon')->get_where('tr_expense_detail', ['no_doc' => $data->no_doc, 'id_kasbon <>' => ''])->result_array();
@@ -1103,6 +1927,13 @@ class Expense extends Admin_Controller
 		if ($id != "") {
 			$get_expense 		= $this->db->get_where('tr_expense', ['id' => $id])->row();
 			$get_expense_detail = $this->db->get_where('tr_expense_detail', ['no_doc' => $get_expense->no_doc])->result();
+
+			// Expense Report kasbon: approve + jurnal (alur sendiri)
+			$this->load->library('expense_jurnal');
+			if ($this->expense_jurnal->is_report_expense($get_expense)) {
+				$this->approve_expense_report($get_expense);
+				return;
+			}
 
 			if ($get_expense->id_kasbon != null && $get_expense->kurang_bayar > 0) {
 				$data = array(
@@ -1189,6 +2020,12 @@ class Expense extends Admin_Controller
 	// save
 	public function save()
 	{
+		// Expense Report berdasarkan kasbon (realisasi per item) punya alur simpan tersendiri
+		if ($this->input->post('report_mode') == '1') {
+			$this->save_expense_report();
+			return;
+		}
+
 		$post = $this->input->post();
 		$id             		= $this->input->post("id");
 		$tgl_doc  				= $this->input->post("tgl_doc");
@@ -1729,6 +2566,12 @@ class Expense extends Admin_Controller
 			}
 		}
 
+		$report_files = array();
+		if ($this->db->table_exists('tr_expense_detail_file')) {
+			$report_files = $this->db->get_where('tr_expense_detail_file', ['no_doc' => $data->no_doc])->result();
+			$this->db->delete('tr_expense_detail_file', ['no_doc' => $data->no_doc]);
+		}
+
 		$this->All_model->dataDelete('tr_expense_detail', array('no_doc' => $data->no_doc));
 		$this->All_model->dataDelete('tr_expense', array('no_doc' => $data->no_doc));
 		if ($this->db->trans_status() === FALSE) {
@@ -1737,6 +2580,9 @@ class Expense extends Admin_Controller
 		} else {
 			$this->db->trans_commit();
 			$result = TRUE;
+			foreach ($report_files as $report_file) {
+				@unlink(FCPATH . 'uploads/expense/' . basename($report_file->doc_file));
+			}
 		}
 		$param = array('delete' => $result);
 		echo json_encode($param);
@@ -2818,7 +3664,7 @@ class Expense extends Admin_Controller
 					$hasil .= '<td class="text-center">' . number_format($detail_pr['qty']) . ' <input type="hidden" class="qty_' . $detail_pr['id'] . '" value="' . $detail_pr['qty'] . '"></td>';
 					$hasil .= '<td class="text-center">' . $detail_pr['unit'] . '</td>';
 					$hasil .= '<td class="text-center"><input type="text" name="price_input_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right price_input price_input_' . $detail_pr['id'] . ' autonum" data-no="' . $detail_pr['id'] . '" value="' . $price_ref . '"></td>';
-					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . ($price_ref * $detail_pr['qty']) . '"></td>';
+					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . ($price_ref * $detail_pr['qty']) . '" readonly></td>';
 					$hasil .= '<td class="text-center"><button type="button" class="btn btn-sm btn-danger del_detail" data-no="' . $detail_pr['id'] . '"><i class="fa fa-trash"></i></button></td>';
 					$hasil .= '</tr>';
 					$no++;
@@ -2839,7 +3685,7 @@ class Expense extends Admin_Controller
 					$hasil .= '<td class="text-center">' . number_format($detail_pr['qty']) . ' <input type="hidden" class="qty_' . $detail_pr['id'] . '" value="' . $detail_pr['qty'] . '"></td>';
 					$hasil .= '<td class="text-center">' . $detail_pr['unit'] . '</td>';
 					$hasil .= '<td class="text-center"><input type="text" name="price_input_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right price_input price_input_' . $detail_pr['id'] . ' autonum" data-no="' . $detail_pr['id'] . '" value="' . $detail_pr['price'] . '"></td>';
-					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . $detail_pr['total_price'] . '"></td>';
+					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . $detail_pr['total_price'] . '" readonly></td>';
 					$hasil .= '<td class="text-center"><button type="button" class="btn btn-sm btn-danger del_detail" data-no="' . $detail_pr['id'] . '"><i class="fa fa-trash"></i></button></td>';
 					$hasil .= '</tr>';
 
@@ -2860,7 +3706,7 @@ class Expense extends Admin_Controller
 					$hasil .= '<td class="text-center">' . number_format($detail_pr['qty']) . ' <input type="hidden" class="qty_' . $detail_pr['id'] . '" value="' . $detail_pr['qty'] . '"></td>';
 					$hasil .= '<td class="text-center">' . $detail_pr['unit'] . '</td>';
 					$hasil .= '<td class="text-center"><input type="text" name="price_input_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right price_input price_input_' . $detail_pr['id'] . ' autonum" data-no="' . $detail_pr['id'] . '" value="' . $detail_pr['price'] . '"></td>';
-					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . $detail_pr['total_price'] . '"></td>';
+					$hasil .= '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id'] . ' autonum" value="' . $detail_pr['total_price'] . '" readonly></td>';
 					$hasil .= '<td class="text-center"><button type="button" class="btn btn-sm btn-danger del_detail" data-no="' . $detail_pr['id'] . '"><i class="fa fa-trash"></i></button></td>';
 					$hasil .= '</tr>';
 
@@ -3067,24 +3913,39 @@ class Expense extends Admin_Controller
 		$this->db->where('a.no_pr', $no_pr);
 		$get_pr_dept = $this->db->get()->row();
 
-		$this->db->select('a.no_pr, a.dokumen_pendukung');
-		$this->db->from('tran_pr_header a');
-		$this->db->where('a.no_pr', $no_pr);
-		$get_pr_asset = $this->db->get()->row();
+		// kolom dokumen_pendukung belum tentu ada di semua database
+		$get_pr_asset = null;
+		if ($this->db->field_exists('dokumen_pendukung', 'tran_pr_header')) {
+			$this->db->select('a.no_pr, a.dokumen_pendukung');
+			$this->db->from('tran_pr_header a');
+			$this->db->where('a.no_pr', $no_pr);
+			$query_pr_asset = $this->db->get();
+			if ($query_pr_asset) {
+				$get_pr_asset = $query_pr_asset->row();
+			}
+		}
 
 		$file_name = '';
 		$doc_file = '';
 		$to_doc_file = '';
 		if (!empty($get_pr_dept)) {
 			if (!empty($get_pr_dept->document)) {
-				$doc_file = 'assets/pr/' . $get_pr_dept->document;
+				// default uploads/pr, fallback ke assets/pr untuk file lama
+				$doc_file = 'uploads/pr/' . $get_pr_dept->document;
+				if (!file_exists(FCPATH . $doc_file) && file_exists(FCPATH . 'assets/pr/' . $get_pr_dept->document)) {
+					$doc_file = 'assets/pr/' . $get_pr_dept->document;
+				}
 				$to_doc_file = 'uploads/expense/' . $get_pr_dept->document;
 				$file_name = $get_pr_dept->document;
 			}
 		}
 		if (!empty($get_pr_asset)) {
 			if (!empty($get_pr_asset->dokumen_pendukung)) {
-				$doc_file = 'uploads/pr_asset/' . $get_pr_asset->dokumen_pendukung;
+				// default uploads/pr, fallback ke assets/pr bila file hanya ada di sana
+				$doc_file = 'uploads/pr/' . $get_pr_asset->dokumen_pendukung;
+				if (!file_exists(FCPATH . $doc_file) && file_exists(FCPATH . 'assets/pr/' . $get_pr_asset->dokumen_pendukung)) {
+					$doc_file = 'assets/pr/' . $get_pr_asset->dokumen_pendukung;
+				}
 				$to_doc_file = 'uploads/expense/' . $get_pr_asset->dokumen_pendukung;
 				$file_name = $get_pr_asset->dokumen_pendukung;
 			}
@@ -3113,5 +3974,83 @@ class Expense extends Admin_Controller
 	public function get_data_transport_req_all()
 	{
 		$this->Expense_model->get_data_transport_req_all();
+	}
+
+	// export excel list expense
+	public function download_excel($mode = '')
+	{
+		set_time_limit(0);
+		ini_set('memory_limit', '1024M');
+		$this->load->library("PHPExcel");
+
+		$objPHPExcel = new PHPExcel();
+
+		$whiteCenterBold = whiteCenterBold();
+		$mainTitle       = mainTitle();
+		$tableBodyCenter = tableBodyCenter();
+		$tableBodyLeft   = tableBodyLeft();
+
+		$sheet = $objPHPExcel->getActiveSheet();
+
+		$headers   = array('#', 'NO DOKUMEN', 'TANGGAL', 'NAMA', 'JENIS', 'APPROVAL', 'APPROVAL DATE', 'KETERANGAN', 'STATUS');
+		$Col_Akhir = getColsChar(count($headers));
+
+		$sheet->setCellValue('A1', 'EXPENSE REPORT');
+		$sheet->getStyle('A1:' . $Col_Akhir . '2')->applyFromArray($mainTitle);
+		$sheet->mergeCells('A1:' . $Col_Akhir . '2');
+
+		$headRow = 4;
+		foreach ($headers as $i => $title) {
+			$Cols = getColsChar($i + 1);
+			$sheet->getColumnDimension($Cols)->setAutoSize(true);
+			$sheet->setCellValue($Cols . $headRow, $title);
+			$sheet->getStyle($Cols . $headRow)->applyFromArray($whiteCenterBold);
+		}
+
+		if ($mode === 'all') {
+			// sama dengan halaman Expense Report List (semua user)
+			$dataResult = $this->Expense_model->GetListData();
+		} else {
+			// sama dengan halaman index (milik user login)
+			$dataResult = $this->Expense_model->GetListData(array('nama' => $this->auth->user_name(), 'pettycash' => null, 'exp_pib' => null));
+		}
+		$row = $headRow;
+		$no  = 0;
+		if (!empty($dataResult)) {
+			foreach ($dataResult as $record) {
+				$no++;
+				$row++;
+				$tgl_doc  = (!empty($record->tgl_doc) && $record->tgl_doc != '0000-00-00') ? date('d M Y', strtotime($record->tgl_doc)) : '-';
+				$app_date = (!empty($record->approved_on) && $record->approved_on != '0000-00-00 00:00:00') ? date('d M Y H:i', strtotime($record->approved_on)) : '-';
+				$values = array(
+					$no,
+					$record->no_doc,
+					$tgl_doc,
+					($record->nmuser ?: $record->nama),
+					(($record->pettycash != null) ? 'Pettycash' : 'Expense'),
+					($record->nmapproval ?: '-'),
+					$app_date,
+					$record->informasi,
+					(isset($this->status[$record->status]) ? $this->status[$record->status] : $record->status),
+				);
+				foreach ($values as $i => $val) {
+					$Cols = getColsChar($i + 1);
+					$sheet->setCellValueExplicit($Cols . $row, $val, PHPExcel_Cell_DataType::TYPE_STRING);
+					$sheet->getStyle($Cols . $row)->applyFromArray(in_array($i, array(0, 2, 4, 6, 8)) ? $tableBodyCenter : $tableBodyLeft);
+				}
+			}
+		}
+
+		$sheet->setTitle('Expense Report');
+		$objWriter = PHPExcel_IOFactory::createWriter($objPHPExcel, 'Excel5');
+		ob_end_clean();
+		header("Last-Modified: " . gmdate("D, d M Y H:i:s") . " GMT");
+		header("Cache-Control: no-store, no-cache, must-revalidate");
+		header("Cache-Control: post-check=0, pre-check=0", false);
+		header("Pragma: no-cache");
+		header('Content-Type: application/vnd.ms-excel');
+		header('Content-Disposition: attachment;filename="expense-report-' . date('YmdHis') . '.xls"');
+		$objWriter->save("php://output");
+		exit;
 	}
 }

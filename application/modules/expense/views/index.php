@@ -39,6 +39,9 @@ $ENABLE_DELETE  = has_permission('Expense.Delete');
 		<h3 class="box-title"><i class="fa fa-list"></i> Daftar Expense Report</h3>
 		<div>
 			<?php if ($ENABLE_ADD) : ?>
+				<button class="btn btn-primary btn-sm" type="button" onclick="data_add_report()" title="Buat Expense Report dari kasbon yang sudah disetujui">
+					<i class="fa fa-ticket">&nbsp;</i> Pertanggungjawaban Kasbon
+				</button>
 				<button class="btn btn-success btn-sm" type="button" onclick="data_add()">
 					<i class="fa fa-plus">&nbsp;</i> Tambah Expense
 				</button>
@@ -141,7 +144,7 @@ $ENABLE_DELETE  = has_permission('Expense.Delete');
 				<button type="button" class="close" data-dismiss="modal" aria-label="Close" style="color:#fff; opacity:0.9;">
 					<span aria-hidden="true">&times;</span>
 				</button>
-				<h4 class="modal-title" id="modalKasbonLabel"><i class="fa fa-money"></i> Pilih Data Kasbon</h4>
+				<h4 class="modal-title" id="modalKasbonLabel"><i class="fa fa-money"></i> Pilih Kasbon untuk Pertanggungjawaban</h4>
 			</div>
 			<div class="modal-body">
 				<table class="table table-bordered table-striped" id="tableKasbon" width="100%">
@@ -192,6 +195,50 @@ $ENABLE_DELETE  = has_permission('Expense.Delete');
 			url_view = siteurl + 'expense/view/';
 		}
 	}
+
+	// Pertanggungjawaban kasbon: pilih kasbon -> buka form Expense Report
+	function data_add_report() {
+		var $body = $('#tableKasbon tbody');
+		$body.html('<tr><td colspan="7" class="text-center">Memuat data...</td></tr>');
+		$('#modalKasbon').modal('show');
+
+		$.ajax({
+			url: siteurl + 'expense/get_kasbon_report',
+			type: 'POST',
+			dataType: 'json',
+			success: function(rows) {
+				$body.empty();
+				if (!rows || rows.length === 0) {
+					$body.html('<tr><td colspan="7" class="text-center text-muted">Tidak ada kasbon yang perlu dipertanggungjawabkan.</td></tr>');
+					return;
+				}
+				$.each(rows, function(i, row) {
+					var $tr = $('<tr></tr>');
+					$tr.append($('<td class="text-center"></td>').text(i + 1));
+					$tr.append($('<td></td>').text(row.no_doc));
+					$tr.append($('<td class="text-center"></td>').text(row.tgl_doc));
+					$tr.append($('<td></td>').text(row.keperluan));
+					$tr.append($('<td></td>').text(row.keterangan));
+					$tr.append($('<td class="text-right"></td>').text(Number(row.jumlah_kasbon).toLocaleString('id-ID')));
+					$tr.append($('<td class="text-center"></td>').append(
+						$('<button type="button" class="btn btn-primary btn-xs btn-pilih-kasbon"><i class="fa fa-check"></i> Pilih</button>').attr('data-doc', row.no_doc)
+					));
+					$body.append($tr);
+				});
+			},
+			error: function() {
+				$body.html('<tr><td colspan="7" class="text-center text-danger">Gagal memuat data kasbon.</td></tr>');
+			}
+		});
+	}
+
+	$(document).on('click', '.btn-pilih-kasbon', function() {
+		var noDoc = $(this).attr('data-doc');
+		$('#modalKasbon').modal('hide');
+		$(".box").hide();
+		$("#form-data").show();
+		$("#form-data").load(siteurl + 'expense/create_report/' + encodeURIComponent(noDoc));
+	});
 
 	$(document).ready(function() {
 		$("#mytabledata_expense").DataTable({

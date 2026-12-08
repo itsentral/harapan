@@ -9,6 +9,7 @@
 						<option value='0'>Select Type</option>
 						<option value='po'>PO</option>
 						<option value='non po'>NON PO</option>
+						<option value='cash'>Cash / Direct Payment</option>
 					</select>
 				</div>
 
@@ -46,7 +47,7 @@
 			<div class="text-center">
 				<?php
 				echo form_button(array('type' => 'button', 'class' => 'btn btn-default', 'style' => 'min-width:100px; margin: 5px 0px 5px 0px;', 'content' => 'Kembali', 'id' => 'back')) . ' ';
-				echo form_button(array('type' => 'button', 'class' => 'btn btn-success', 'style' => 'min-width:100px; margin: 5px 5px 5px 0px;', 'value' => 'Buat PO', 'content' => 'Buat PO', 'id' => 'save_rfq')) . ' ';
+				echo form_button(array('type' => 'button', 'class' => 'btn btn-success', 'style' => 'min-width:100px; margin: 5px 5px 5px 0px;', 'value' => 'Buat PO', 'content' => 'Buat', 'id' => 'save_rfq')) . ' ';
 				?>
 			</div>
 		</div>
@@ -198,7 +199,34 @@
 						processData: false,
 						contentType: false,
 						success: function(data) {
-							if (data.status == 1) {
+							if (data.status == 1 && data.dokumen && data.dokumen.length > 0) {
+								// Cash / Direct Payment: tampilkan nomor dokumen Request Payment, redirect setelah OK
+								var esc = function(v) {
+									return $('<div>').text(v).html();
+								};
+								var html = 'PR berikut sudah masuk ke <b>Request Payment</b> dengan nomor dokumen:<br><br>';
+								html += '<table class="table table-bordered table-condensed" style="text-align:left;">';
+								html += '<tr><th>No PR</th><th>No Dokumen</th></tr>';
+								$.each(data.dokumen, function(i, item) {
+									html += '<tr><td>' + esc(item.no_pr) + '</td><td><b>' + esc(item.no_dokumen) + '</b></td></tr>';
+								});
+								html += '</table>';
+								if (data.skipped && data.skipped.length > 0) {
+									html += '<small>PR dilewati (kategori Product tidak didukung / sudah diproses): ' + esc(data.skipped.join(', ')) + '</small>';
+								}
+								swal({
+									title: "Save Success!",
+									text: html,
+									html: true,
+									type: "success",
+									showCancelButton: false,
+									confirmButtonText: "OK",
+									closeOnConfirm: true,
+									allowOutsideClick: false
+								}, function() {
+									window.location.href = base_url + active_controller + '/pr';
+								});
+							} else if (data.status == 1) {
 								swal({
 									title: "Save Success!",
 									text: data.pesan,

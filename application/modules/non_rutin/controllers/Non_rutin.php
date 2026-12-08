@@ -113,7 +113,8 @@ class Non_rutin extends Admin_Controller
 			$tanda        	= $data['tanda'];
 			$approve        = $data['approve'];
 			$tingkat_approval = $data['tingkat_approval'];
-			$coa = $data['coa'];
+			// COA tidak lagi di header PR, tetapi per item (rutin_non_planning_detail.coa)
+			$coa = null;
 			$code_planx  	= $data['id'];
 			if (empty($code_planx)) :
 				$code_planx = '';
@@ -149,6 +150,21 @@ class Non_rutin extends Admin_Controller
 			// endif;
 
 
+			// Validasi COA per item (input / edit PR)
+			if (empty($approve) && !empty($detail)) {
+				$idx_coa = 0;
+				foreach ($detail as $valx) {
+					$idx_coa++;
+					if (empty($valx['coa']) || trim($valx['coa']) == '') {
+						echo json_encode([
+							'pesan'  => 'COA pada item ke-' . $idx_coa . ' wajib dipilih.',
+							'status' => 0
+						]);
+						return;
+					}
+				}
+			}
+
 			$SUM_QTY = 0;
 			$SUM_HARGA = 0;
 			if (empty($approve)) {
@@ -165,6 +181,7 @@ class Non_rutin extends Admin_Controller
 						$ArrDetail[$val]['nm_barang'] 		= strtolower($valx['nm_barang']);
 						$ArrDetail[$val]['spec'] 			= strtolower($valx['spec']);
 						$ArrDetail[$val]['satuan'] 			= $valx['satuan'];
+						$ArrDetail[$val]['coa'] 			= $valx['coa'];
 						$ArrDetail[$val]['qty'] 			= $qty;
 						$ArrDetail[$val]['harga'] 			= $harga;
 						$ArrDetail[$val]['keterangan'] 		= strtolower($valx['keterangan']);
@@ -521,7 +538,7 @@ class Non_rutin extends Admin_Controller
 			}
 
 			$get_coa_pr_dept = $this->db->get_where('coa_expense', ['jenis_pengeluaran' => 'PR Department'])->row();
-			$coa_pr_dept = explode(';', $get_coa_pr_dept->coa);
+			$coa_pr_dept = (!empty($get_coa_pr_dept->coa)) ? explode(';', $get_coa_pr_dept->coa) : [];
 
 			$title_tingkat = '';
 			if ($tingkat_approval == '1') :
@@ -571,6 +588,17 @@ class Non_rutin extends Admin_Controller
 		$no 	= 0;
 		$satuan		= $this->db->get_where('ms_satuan', array('deleted' => 'N', 'category' => 'packing'))->result_array();
 
+		// Daftar COA PR Department (sama dengan form PR)
+		$list_coa = [];
+		$get_coa_pr_dept = $this->db->get_where('coa_expense', ['jenis_pengeluaran' => 'PR Department'])->row();
+		$coa_pr_dept = (!empty($get_coa_pr_dept->coa)) ? explode(';', $get_coa_pr_dept->coa) : [];
+		if (!empty($coa_pr_dept)) {
+			$this->db->select('*');
+			$this->db->from(DBACC . '.coa_master');
+			$this->db->where_in('no_perkiraan', $coa_pr_dept);
+			$list_coa = $this->db->get()->result_array();
+		}
+
 		$d_Header = "";
 		$d_Header .= "<tr class='header_" . $id . "'>";
 		$d_Header .= "<td align='center'>" . $id . "</td>";
@@ -585,6 +613,13 @@ class Non_rutin extends Admin_Controller
 			$d_Header .= "<option value='" . $value['id'] . "'>" . $value['code'] . "</option>";
 		}
 		$d_Header .= "	</select></td>";
+		// COA per item
+		$d_Header .= "<td align='left'><select name='detail[" . $id . "][coa]' class='form-control select2_select wajib_coa coa_" . $id . "' style='width:100%;' required>";
+		$d_Header .= "<option value=''>- Pilih COA -</option>";
+		foreach ($list_coa as $c) {
+			$d_Header .= "<option value='" . $c['no_perkiraan'] . "'>" . $c['no_perkiraan'] . ' - ' . htmlspecialchars($c['nama'], ENT_QUOTES) . "</option>";
+		}
+		$d_Header .= "</select></td>";
 		$d_Header .= "<td align='left'><input type='text' id='harga_" . $id . "' name='detail[" . $id . "][harga]' class='form-control input-md text-right maskM sum_tot' data-decimal='.' data-thousand='' data-precision='0' data-allow-zero=''></td>";
 		$d_Header .= "<td align='left'><input type='text' id='total_harga_" . $id . "' name='detail[" . $id . "][total_harga]' class='form-control input-md text-right maskM jumlah_all' data-decimal='.' data-thousand='' data-precision='0' data-allow-zero='' readonly></td>";
 		$d_Header .= "<td align='left'><input type='text' name='detail[" . $id . "][tanggal]' class='form-control input-md text-center datepicker tgl_dibutuhkan' readonly></td>";
@@ -599,7 +634,7 @@ class Non_rutin extends Admin_Controller
 		$d_Header .= "<tr id='add_" . $id . "'>";
 		$d_Header .= "<td align='center'></td>";
 		$d_Header .= "<td align='left'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<button type='button' class='btn btn-sm btn-warning addPart' title='Add Barang'><i class='fa fa-plus'></i>&nbsp;&nbsp;Add Barang</button></td>";
-		$d_Header .= "<td align='center' colspan='7'></td>";
+		$d_Header .= "<td align='center' colspan='8'></td>";
 		$d_Header .= "</tr><script>$('.autoNumeric2').autoNumeric('init', {mDec: '2', aPad: false});</script>";
 
 		echo json_encode(array(
@@ -663,7 +698,7 @@ class Non_rutin extends Admin_Controller
 		$printby		= $this->auth->user_id();
 
 		$header 	= $this->db->query("SELECT a.*, c.nm_lengkap as nm_user, CONCAT(d.no_perkiraan,' - ',d.nama) as nm_coa FROM rutin_non_planning_header a LEFT JOIN users c ON c.id_user = a.created_by LEFT JOIN " . DBACC . ".coa_master d ON d.no_perkiraan = a.coa WHERE a.no_pengajuan='" . $kode_trans . "' ")->result();
-		$detail 	= $this->db->query("SELECT * FROM rutin_non_planning_detail WHERE no_pengajuan='" . $kode_trans . "' ")->result_array();
+		$detail 	= $this->db->query("SELECT a.*, CONCAT(d.no_perkiraan,' - ',d.nama) as nm_coa FROM rutin_non_planning_detail a LEFT JOIN " . DBACC . ".coa_master d ON d.no_perkiraan = a.coa WHERE a.no_pengajuan='" . $kode_trans . "' ")->result_array();
 		$datacoa 	= $this->db->query("SELECT * FROM coa_category WHERE tipe='NONRUTIN' ")->result_array();
 
 		$data_url		= base_url();
@@ -723,6 +758,7 @@ class Non_rutin extends Admin_Controller
 			'spec' => $post['spec'],
 			'qty' => $post['qty'],
 			'satuan' => $post['satuan'],
+			'coa' => (!empty($post['coa'])) ? $post['coa'] : null,
 			'harga' => $post['harga'],
 			'keterangan' => $post['keterangan']
 		];

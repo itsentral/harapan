@@ -8,8 +8,8 @@
 	<div class="box-body">
 
 		<ul class="nav nav-tabs" role="tablist">
-			<li role="presentation" class="active"><a href="#material" aria-controls="material" role="tab" data-toggle="tab">PR</a></li>
-			<li role="presentation"><a href="#non_material" aria-controls="non_material" role="tab" data-toggle="tab">Non PR</a></li>
+			<li role="presentation" class="active"><a href="#material" aria-controls="material" role="tab" data-toggle="tab">PO</a></li>
+			<li role="presentation"><a href="#non_material" aria-controls="non_material" role="tab" data-toggle="tab">Non PO</a></li>
 			<li role="presentation"></li>
 		</ul>
 		<div class="tab-content">
@@ -128,8 +128,8 @@
 						<label for="">Jenis Payment</label>
 						<select name="jenis_payment" id="" class="form-control form-control-sm jenis_payment">
 							<option value="">- Jenis Payment -</option>
-							<option value="1">Pembayaran PR</option>
-							<option value="2">Pembayaran Non PR</option>
+							<option value="1">Pembayaran PO</option>
+							<option value="2">Pembayaran Non PO</option>
 						</select>
 					</div>
 				</div>

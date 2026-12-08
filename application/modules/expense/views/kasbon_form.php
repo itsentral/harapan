@@ -26,8 +26,9 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		border: 1px solid #d2d6de;
 		border-radius: 4px;
 		margin-bottom: 20px;
-		box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 	}
+
 	.kasbon-section-header {
 		background: #f8fafc;
 		border-bottom: 1px solid #e9ecef;
@@ -38,15 +39,18 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		border-top-left-radius: 4px;
 		border-top-right-radius: 4px;
 	}
+
 	.kasbon-section-body {
 		padding: 15px;
 	}
+
 	.form-label-custom {
 		font-size: 13px;
 		font-weight: 600;
 		color: #444;
 		margin-bottom: 5px;
 	}
+
 	.table-pr-custom thead th {
 		background-color: #3c8dbc;
 		color: #ffffff;
@@ -54,18 +58,22 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		vertical-align: middle;
 		border: 1px solid #367fa9;
 	}
+
 	.table-pr-custom tbody td {
 		vertical-align: middle;
 	}
+
 	.table-pr-custom tfoot th {
 		background-color: #f4f6f9;
 		vertical-align: middle;
 	}
+
 	.grand_total_non_pr {
 		font-size: 15px;
 		font-weight: bold;
 		color: #00a65a;
 	}
+
 	.doc-preview-card {
 		border: 1px solid #d2d6de;
 		border-radius: 4px;
@@ -142,8 +150,9 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 								<label class="form-label-custom">Nominal Kasbon <span class="text-red">*</span></label>
 								<div class="input-group">
 									<span class="input-group-addon"><b>Rp</b></span>
-									<input type="text" class="form-control divide text-right" id="jumlah_kasbon" name="jumlah_kasbon" value="<?php echo (isset($data->jumlah_kasbon) ? $data->jumlah_kasbon : '0'); ?>" placeholder="Nominal Kasbon" required>
+									<input type="text" class="form-control text-right" id="jumlah_kasbon" name="jumlah_kasbon" value="<?php echo number_format((isset($data->jumlah_kasbon) ? $data->jumlah_kasbon : 0), 2); ?>" placeholder="Otomatis dari total PR Non PO" readonly>
 								</div>
+								<span class="help-block text-muted" style="font-size: 12px; margin-top: 4px;"><i class="fa fa-info-circle"></i> Otomatis mengikuti Grand Total PR Non PO</span>
 							</div>
 
 							<div class="form-group">
@@ -151,7 +160,7 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 								<select name="coa" class="form-control chosen_select" id="coa" required>
 									<option value="" disabled selected>- Pilih COA -</option>
 									<?php foreach ($list_coa_kasbon as $c): ?>
-										<option value="<?= $c->no_perkiraan ?>" <?= (isset($data->coa) && $data->coa == $c->no_perkiraan) ? 'selected' : '' ?>>
+										<option value="<?= $c->no_perkiraan ?>" <?= ((isset($data->coa) && $data->coa == $c->no_perkiraan) || (!isset($data->coa) && count($list_coa_kasbon) == 1)) ? 'selected' : '' ?>>
 											<?= $c->no_perkiraan . ' - ' . $c->nama; ?>
 										</option>
 									<?php endforeach; ?>
@@ -258,6 +267,7 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 								<?php endif; ?>
 								<input type="hidden" name="tipe_pr" id="tipe_pr" value="<?= (isset($list_detail_pr_kasbon[0]['tipe_pr'])) ? $list_detail_pr_kasbon[0]['tipe_pr'] : null ?>">
 								<span class="help-block text-muted" style="font-size: 12px; margin-top: 4px;"><i class="fa fa-info-circle"></i> Pilih No. PR untuk memuat daftar material</span>
+								<div id="pr_doc_link" style="margin-top: 6px;"></div>
 							</div>
 						</div>
 					</div>
@@ -291,7 +301,7 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 										echo '<td class="text-center">' . number_format($detail_pr['qty']) . ' <input type="hidden" class="qty_' . $detail_pr['id_detail'] . '" value="' . $detail_pr['qty'] . '"></td>';
 										echo '<td class="text-center">' . $detail_pr['satuan'] . '</td>';
 										echo '<td class="text-center"><input type="text" name="price_input_' . $detail_pr['id_detail'] . '" class="form-control form-control-sm text-right price_input price_input_' . $detail_pr['id_detail'] . ' autonum" data-no="' . $detail_pr['id_detail'] . '" value="' . $detail_pr['harga'] . '" ' . $readonly . '></td>';
-										echo '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id_detail'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id_detail'] . ' autonum" value="' . $detail_pr['total_harga'] . '" ' . $readonly . '></td>';
+										echo '<td class="text-center"><input type="text" name="grand_total_' . $detail_pr['id_detail'] . '" class="form-control form-control-sm text-right grand_total_' . $detail_pr['id_detail'] . ' autonum" value="' . $detail_pr['total_harga'] . '" readonly></td>';
 										echo '<td class="text-center">';
 										if (!($mod == '_fin' || $mod == '_mgt')) {
 											if (!isset($stsview) || $stsview == '') {
@@ -452,7 +462,8 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 
 		// var metode_pembayaran = $('.metode_pembayaran').val();
 
-		if ($("#jumlah_kasbon").val() == "0") errors = "Jumlah Kasbon tidak boleh kosong";
+		if ((parseFloat(($("#jumlah_kasbon").val() || '0').replace(/,/g, '')) || 0) <= 0) errors = "Jumlah Kasbon tidak boleh kosong";
+		if (search_pr_non_po == '' || search_pr_non_po == null) errors = "No. PR Non PO harus dipilih";
 		if ($("#keperluan").val() == "") errors = "keperluan tidak boleh kosong";
 		if ($("#tgl_doc").val() == "") errors = "Tanggal Transaksi tidak boleh kosong";
 		// if (metode_pembayaran == "") errors = "Pilih metode pembayaran";
@@ -567,6 +578,38 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		return s.join(dec);
 	}
 
+	function load_pr_doc_link(no_pr) {
+		$('#pr_doc_link').html('');
+		if (!no_pr) return;
+		$.ajax({
+			type: 'post',
+			url: siteurl + active_controller + 'copy_pr_doc',
+			data: {
+				'no_pr': no_pr
+			},
+			dataType: 'json',
+			success: function(result) {
+				if (result.file_name) {
+					var a = $('<a>', {
+						href: '<?= base_url() ?>' + result.doc_file,
+						target: '_blank',
+						'class': 'btn btn-xs btn-info'
+					}).html('<i class="fa fa-paperclip"></i> Lampiran PR: ').append(document.createTextNode(result.file_name));
+					$('#pr_doc_link').append(a);
+				} else {
+					$('#pr_doc_link').html('<span class="text-muted">PR ini tidak memiliki lampiran</span>');
+				}
+			}
+		});
+	}
+
+	$(document).on('change', '#search_pr_non_po', function() {
+		load_pr_doc_link($(this).val());
+	});
+	$(function() {
+		load_pr_doc_link($('#search_pr_non_po').val());
+	});
+
 	$(document).on('change', '#search_pr_non_po', function(e) {
 		// e.preventDefault();
 		const no_pr = $(this).val();
@@ -591,7 +634,11 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 					$('#tipe_pr').val(result.tipe_pr);
 					$('.autonum').autoNumeric();
 					$('.grand_total_non_pr').html(number_format(result.grand_total, 2));
+					$('#jumlah_kasbon').val(number_format(result.grand_total, 2));
 				} else {
+					$('.list_barang_pr').html('');
+					$('.grand_total_non_pr').html(number_format(0, 2));
+					$('#jumlah_kasbon').val(number_format(0, 2));
 					swal({
 						title: 'Error !',
 						text: result.pesan,
@@ -635,6 +682,7 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		var no = $(this).data('no');
 
 		$('.detail_pr_' + no).remove();
+		hitung_grand_total_non_pr();
 	});
 
 	$(document).on('change', '.price_input', function() {
@@ -671,15 +719,16 @@ $metode_pembayaran = (isset($data)) ? $data->metode_pembayaran : 1;
 		$('.price_input').each(function() {
 			var value = $(this).val();
 			value = value.replace(/,/g, '');
-			value = parseFloat(value);
+			value = parseFloat(value) || 0;
 
 			var no = $(this).data('no');
-			var qty = $('.qty_' + no).val();
+			var qty = parseFloat($('.qty_' + no).val()) || 0;
 
 			grand_total += (value * qty);
 		});
 
 		$('.grand_total_non_pr').html(number_format(grand_total, 2));
+		$('#jumlah_kasbon').val(number_format(grand_total, 2));
 	}
 
 	$(function() {

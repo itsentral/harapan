@@ -41,6 +41,11 @@
 
                             $nm_supplier = (!empty($get_nm_supplier['nama'])) ? $get_nm_supplier['nama'] : null;
 
+                            // Incoming PO Non Product: supplier dari tr_purchase_order_non_product
+                            if (isset($np_supplier[$item['kode_trans']])) {
+                                $nm_supplier = $np_supplier[$item['kode_trans']];
+                            }
+
                             $id_rec_invoice = '';
                             $no_invoice = '';
                             $tgl_invoice = '';
@@ -127,6 +132,11 @@
                                     if (!empty($get_ttl_invoice)) {
                                         $total_invoice = $get_ttl_invoice->total_invoice;
                                     }
+                                }
+
+                                // Incoming PO Non Product: nominal dari dt_trans_po_non_product
+                                if (isset($np_total[$item['kode_trans']])) {
+                                    $total_invoice = $np_total[$item['kode_trans']];
                                 }
 
                                 echo '<tr>';

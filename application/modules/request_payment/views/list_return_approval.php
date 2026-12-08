@@ -65,12 +65,7 @@
                         echo '<td class="text-center">' . $bukti_btn . '</td>';
                         echo '<td class="text-center">' . $status . '</td>';
                         echo '<td class="text-center" style="white-space: nowrap;">';
-                        if ($item->status != 1) {
-                            echo '<button type="button" class="btn btn-sm btn-success approval" data-id="' . $item->id . '" title="Setujui (Approve)"><i class="fa fa-check"></i> Approve</button> ';
-                            echo '<button type="button" class="btn btn-sm btn-danger reject" data-id="' . $item->id . '" title="Tolak (Reject)"><i class="fa fa-close"></i> Reject</button>';
-                        } else {
-                            echo '<span class="text-muted"><i class="fa fa-check-circle text-green"></i> Selesai</span>';
-                        }
+                        echo '<a href="' . site_url('request_payment/view_return_approval/' . $item->id) . '" class="btn btn-sm btn-primary" title="Lihat detail, informasi jurnal, dan approve"><i class="fa fa-eye"></i> ' . (($item->status == 1) ? 'Detail' : 'Review') . '</a>';
                         echo '</td>';
                         echo '</tr>';
 
@@ -88,6 +83,7 @@
 <script src="<?= base_url('assets/plugins/datatables/dataTables.bootstrap.min.js') ?>"></script>
 
 <script type="text/javascript">
+
     $(document).ready(function() {
         $("#mytabledata").DataTable({
             "responsive": true,
@@ -95,113 +91,4 @@
         });
     });
 
-    $(document).on('click', '.approval', function() {
-        var id = $(this).data('id');
-
-        swal({
-            title: "Anda Yakin?",
-            text: "Pengembalian expense ini akan disetujui!",
-            type: "info",
-            showCancelButton: true,
-            confirmButtonText: "Ya, Setujui!",
-            cancelButtonText: "Batal",
-            closeOnConfirm: false,
-            closeOnCancel: true
-        },
-        function(isConfirm) {
-            if (isConfirm) {
-                $.ajax({
-                    url: siteurl + active_controller + 'approve_pengembalian_expense',
-                    dataType: "json",
-                    type: 'POST',
-                    data: { 'id': id },
-                    cache: false,
-                    success: function(msg) {
-                        if (msg.status == '1') {
-                            swal({
-                                title: "Sukses!",
-                                text: "Data pengembalian berhasil disetujui",
-                                type: "success",
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
-                            window.location.reload();
-                        } else {
-                            swal({
-                                title: "Gagal!",
-                                text: "Data pengembalian gagal disetujui!",
-                                type: "error",
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
-                        }
-                    },
-                    error: function(msg) {
-                        swal({
-                            title: "Gagal!",
-                            text: "Terjadi kesalahan AJAX, silakan coba lagi.",
-                            type: "error",
-                            timer: 1500,
-                            showConfirmButton: false
-                        });
-                    }
-                });
-            }
-        });
-    });
-
-    $(document).on('click', '.reject', function() {
-        var id = $(this).data('id');
-
-        swal({
-            title: "Anda Yakin?",
-            text: "Pengembalian expense ini akan ditolak!",
-            type: "warning",
-            showCancelButton: true,
-            confirmButtonText: "Ya, Tolak!",
-            cancelButtonText: "Batal",
-            closeOnConfirm: false,
-            closeOnCancel: true
-        },
-        function(isConfirm) {
-            if (isConfirm) {
-                $.ajax({
-                    url: siteurl + active_controller + 'reject_pengembalian_expense',
-                    dataType: "json",
-                    type: 'POST',
-                    data: { 'id': id },
-                    cache: false,
-                    success: function(msg) {
-                        if (msg.status == '1') {
-                            swal({
-                                title: "Sukses!",
-                                text: "Data pengembalian berhasil ditolak",
-                                type: "success",
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
-                            window.location.reload();
-                        } else {
-                            swal({
-                                title: "Gagal!",
-                                text: "Data pengembalian gagal ditolak!",
-                                type: "error",
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
-                        }
-                    },
-                    error: function(msg) {
-                        swal({
-                            title: "Gagal!",
-                            text: "Terjadi kesalahan AJAX, silakan coba lagi.",
-                            type: "error",
-                            timer: 1500,
-                            showConfirmButton: false
-                        });
-                    }
-                });
-            }
-        });
-    });
 </script>

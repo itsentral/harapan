@@ -19,6 +19,15 @@ class Purchase_order_payment extends Admin_Controller
 	protected $managePermission = 'Purchase_Order.Manage';
 	protected $deletePermission = 'Purchase_Order.Delete';
 
+	// COA debet biaya kirim PO Non Product di jurnal Receive Invoice Incoming (pelunasan, proporsional qty).
+	// WAJIB diisi sesuai arahan finance. Jika kosong, simpan invoice yang punya biaya kirim akan ditolak.
+	const COA_BIAYA_KIRIM = '6104-01-01';
+
+	// COA jurnal Receive Invoice DP / Progress / Retensi (IDR maupun valas, nilai sudah dikali kurs)
+	const COA_UANG_MUKA_PEMBELIAN = '1103-01-01'; // Uang Muka Pembelian (debet DPP)
+	const COA_PPN_DIBAYAR_DIMUKA  = '1107-01-06'; // PPN Dibayar Dimuka (debet PPN)
+	const COA_HUTANG_DAGANG       = '2101-01-01'; // Hutang Dagang (kredit DPP + PPN)
+
 	public function __construct()
 	{
 		parent::__construct();
@@ -49,24 +58,189 @@ class Purchase_order_payment extends Admin_Controller
 		$this->template->render('index_incoming');
 	}
 
+	/**
+	 * Kunci PO Non Product = no_po (prefix PNP). no_surat PO Non Product bisa sama dengan
+	 * no_surat PO biasa (penomoran terpisah), jadi tr_invoice_po.no_po untuk PO Non Product
+	 * memakai kode no_po (PNP...), sedangkan PO biasa tetap memakai no_surat.
+	 */
+	private function is_np_key($key)
+	{
+		return strpos((string) $key, 'PNP') === 0;
+	}
+
+	/**
+	 * Ambil header PO berdasarkan kunci invoice (no_surat untuk PO biasa, no_po PNP... untuk PO Non Product).
+	 */
+	private function get_po_by_key($key)
+	{
+		if ($this->is_np_key($key)) {
+			return $this->db->get_where('tr_purchase_order_non_product', ['no_po' => $key])->row();
+		}
+
+		return $this->db->get_where('tr_purchase_order', ['no_surat' => $key])->row();
+	}
+
+	/**
+	 * Update header PO sesuai tabel asalnya. Kolom yang tidak ada di tabel tujuan dilewati.
+	 */
+	private function update_po_by_key($key, $data)
+	{
+		if ($this->is_np_key($key)) {
+			$table = 'tr_purchase_order_non_product';
+			$where = ['no_po' => $key];
+		} else {
+			$table = 'tr_purchase_order';
+			$where = ['no_surat' => $key];
+		}
+
+		$filtered = [];
+		foreach ($data as $field => $value) {
+			if ($this->db->field_exists($field, $table)) {
+				$filtered[$field] = $value;
+			}
+		}
+
+		if (empty($filtered)) {
+			return true;
+		}
+
+		return $this->db->update($table, $filtered, $where);
+	}
+
+	/**
+	 * Daftar PO + TOP (DP / Progress / Retensi) dari PO biasa dan PO Non Product.
+	 * Kolom inv_key = kunci yang dipakai di tr_invoice_po.no_po.
+	 */
+	private function get_list_top_po($group_top, $kode_supplier = '')
+	{
+		$sources = [
+			['table' => 'tr_purchase_order', 'key_col' => 'a.no_surat'],
+			['table' => 'tr_purchase_order_non_product', 'key_col' => 'a.no_po'],
+		];
+
+		$result = [];
+		foreach ($sources as $src) {
+			$this->db->select('a.*, ' . $src['key_col'] . ' as inv_key, b.nm_lengkap, c.nama as nm_supplier, d.id as id_invoice, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
+			$this->db->from($src['table'] . ' a');
+			$this->db->join('users b', 'b.id_user = a.created_by', 'left');
+			$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
+			$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
+			$this->db->join('tr_invoice_po d', 'd.no_po = ' . $src['key_col'] . ' AND d.id_top = e.id', 'left');
+			$this->db->where('e.group_top', $group_top);
+			$this->db->where('a.status', '2');
+			if ($src['table'] == 'tr_purchase_order_non_product') {
+				// Hanya kode PNP... yang bisa dibedakan dari PO biasa (tr_top_po dipakai bersama, kuncinya no_po).
+				// Data lama PO Non Product dengan kode P... bentrok dengan PO biasa, jadi tidak ditampilkan.
+				$this->db->like('a.no_po', 'PNP', 'after');
+			}
+			if ($kode_supplier !== '' && $kode_supplier !== null) {
+				$this->db->where('a.id_suplier', $kode_supplier);
+			}
+			$this->db->group_by('e.id');
+			$rows = $this->db->get()->result_array();
+
+			foreach ($rows as $row) {
+				$result[] = $row;
+			}
+		}
+
+		usort($result, function ($x, $y) {
+			return strcmp((string) $y['created_on'], (string) $x['created_on']);
+		});
+
+		return $result;
+	}
+
+	/**
+	 * Value DP / Progress / Retensi untuk satu termin TOP.
+	 * PO Non Product: (DPP + PPN) x progress, TANPA biaya kirim. Biaya kirim ditagih proporsional
+	 * di Receive Invoice Incoming. Ini juga menetralkan TOP lama yang nilainya masih termasuk biaya kirim.
+	 * PO biasa: tetap memakai tr_top_po.nilai (perilaku lama).
+	 */
+	private function get_value_top($inv_key, $po, $top)
+	{
+		$po = (array) $po;
+		if (!$this->is_np_key($inv_key)) {
+			return (float) $top->nilai;
+		}
+
+		$progress = (float) $top->progress;
+		$dpp = ((float) $po['hargatotal'] - (float) $po['nilai_disc']) * $progress / 100;
+		$ppn = (float) $po['total_ppn'] * $progress / 100;
+
+		return round($dpp + $ppn, 2);
+	}
+
+	/**
+	 * Biaya kirim PO Non Product yang ditagih di Receive Invoice Incoming, proporsional per qty:
+	 * biaya kirim PO x (qty diterima di incoming terpilih / qty PO), maksimal 100%.
+	 *
+	 * @param string $in_np daftar kode_trans incoming PO Non Product yang sudah di-escape ('TRS1','TRS2')
+	 * @return array ['total' => float, 'per_po' => [no_po => float]]
+	 */
+	private function get_biaya_kirim_incoming($in_np)
+	{
+		$hasil = ['total' => 0, 'per_po' => []];
+		if ($in_np === "''" || $in_np === '') {
+			return $hasil;
+		}
+
+		$rows = $this->db->query("
+			SELECT b.no_po, b.taxtotal, x.qty_in,
+				(SELECT SUM(z.qty) FROM dt_trans_po_non_product z WHERE z.no_po = b.no_po) AS qty_po
+			FROM (
+				SELECT d.no_po, SUM(m.qty_oke) AS qty_in
+				FROM (" . $this->np_incoming_map_sql($in_np) . ") m
+				JOIN dt_trans_po_non_product d ON d.id = m.dt_id
+				GROUP BY d.no_po
+			) x
+			JOIN tr_purchase_order_non_product b ON b.no_po = x.no_po
+		")->result();
+
+		foreach ($rows as $row) {
+			$taxtotal = (float) $row->taxtotal;
+			$qty_po = (float) $row->qty_po;
+			if ($taxtotal <= 0 || $qty_po <= 0) {
+				continue;
+			}
+
+			$rasio = min(1, (float) $row->qty_in / $qty_po);
+			$nilai = round($taxtotal * $rasio, 2);
+
+			$hasil['per_po'][$row->no_po] = $nilai;
+			$hasil['total'] += $nilai;
+		}
+
+		$hasil['total'] = round($hasil['total'], 2);
+		return $hasil;
+	}
+
+	/**
+	 * Pisahkan daftar kode incoming menjadi incoming PO Non Product (sudah di-escape untuk IN clause).
+	 */
+	private function get_in_np($no_incoming)
+	{
+		$no_incoming = array_values(array_filter(array_map('trim', (array) $no_incoming)));
+		if (empty($no_incoming)) {
+			return "''";
+		}
+
+		$in_all = "'" . implode("','", array_map([$this->db, 'escape_str'], $no_incoming)) . "'";
+		$np_kode = [];
+		$res_np = $this->db->query("SELECT DISTINCT m.kode_trans FROM (" . $this->np_incoming_map_sql($in_all) . ") m")->result();
+		foreach ($res_np as $item_np) {
+			$np_kode[] = $item_np->kode_trans;
+		}
+
+		return !empty($np_kode) ? "'" . implode("','", array_map([$this->db, 'escape_str'], $np_kode)) . "'" : "''";
+	}
+
 	public function checkbx()
 	{
 		$post = $this->input->post();
 
 		if ($post['checkbx'] == 'dp') {
-			$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, d.id as id_invoice, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-			$this->db->from('tr_purchase_order a');
-			$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-			$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-			$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-			$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-			$this->db->where('e.group_top', 76);
-			$this->db->where('a.status', '2');
-			$this->db->group_by('e.id');
-			$this->db->order_by('a.created_on', 'desc');
-			$get_list_po = $this->db->get()->result_array();
-
-
+			$get_list_po = $this->get_list_top_po(76);
 
 			$get_supplier = $this->db->get('new_supplier')->result();
 
@@ -74,17 +248,7 @@ class Purchase_order_payment extends Admin_Controller
 			$this->template->set('list_supplier', $get_supplier);
 			$this->template->render('list_dp');
 		} else if ($post['checkbx'] == 'pro') {
-			$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, d.id as id_invoice, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-			$this->db->from('tr_purchase_order a');
-			$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-			$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-			$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-			$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-			$this->db->where('e.group_top', 77);
-			$this->db->where('a.status', '2');
-			$this->db->group_by('e.id');
-			$this->db->order_by('a.created_on', 'desc');
-			$get_list_po = $this->db->get()->result_array();
+			$get_list_po = $this->get_list_top_po(77);
 
 			$get_supplier = $this->db->get('new_supplier')->result();
 
@@ -92,17 +256,7 @@ class Purchase_order_payment extends Admin_Controller
 			$this->template->set('list_supplier', $get_supplier);
 			$this->template->render('list_pro');
 		} else if ($post['checkbx'] == 'ret') {
-			$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, d.id as id_invoice , IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-			$this->db->from('tr_purchase_order a');
-			$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-			$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-			$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-			$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-			$this->db->where('e.group_top', 78);
-			$this->db->where('a.status', '2');
-			$this->db->group_by('e.id');
-			$this->db->order_by('a.created_on', 'desc');
-			$get_list_po = $this->db->get()->result_array();
+			$get_list_po = $this->get_list_top_po(78);
 
 			$get_supplier = $this->db->get('new_supplier')->result();
 
@@ -131,11 +285,18 @@ class Purchase_order_payment extends Admin_Controller
 		$tipe = $this->input->post('tipe');
 
 
-		$get_po = $this->db->get_where('tr_purchase_order', ['no_surat' => $no_surat])->row_array();
+		// $no_surat di sini adalah kunci invoice: no_surat (PO biasa) atau no_po PNP... (PO Non Product)
+		$inv_key = $no_surat;
+		$po_table = $this->is_np_key($inv_key) ? 'tr_purchase_order_non_product' : 'tr_purchase_order';
+		if ($po_table == 'tr_purchase_order_non_product') {
+			$get_po = $this->db->get_where($po_table, ['no_po' => $inv_key])->row_array();
+		} else {
+			$get_po = $this->db->get_where($po_table, ['no_surat' => $inv_key])->row_array();
+		}
 		$get_currency = $this->db->get('mata_uang')->result_array();
 		$get_supplier = $this->db->get_where('new_supplier', ['kode_supplier' => $get_po['id_suplier']])->row_array();
 
-		$get_total_po = $this->db->select('hargatotal as ttl_po')->get_where('tr_purchase_order', ['no_po' => $get_po['no_po']])->row_array();
+		$get_total_po = $this->db->select('hargatotal as ttl_po')->get_where($po_table, ['no_po' => $get_po['no_po']])->row_array();
 
 		$get_top = $this->db->get_where('tr_top_po', ['id' => $id_top])->row();
 
@@ -144,6 +305,7 @@ class Purchase_order_payment extends Admin_Controller
 		$nilai_ppn = (($get_po['total_ppn']) * $progress / 100);
 
 		$this->template->set('data_po', $get_po);
+		$this->template->set('inv_key', $inv_key);
 		$this->template->set('list_currency', $get_currency);
 		$this->template->set('get_total_po', $get_total_po);
 		$this->template->set('get_supplier', $get_supplier);
@@ -152,6 +314,7 @@ class Purchase_order_payment extends Admin_Controller
 		$this->template->set('nilai_ppn', $nilai_ppn);
 		$this->template->set('nilai_disc', $nilai_disc);
 		$this->template->set('progress', $progress);
+		$this->template->set('value_top', $this->get_value_top($inv_key, $get_po, $get_top));
 
 		if ($tipe == 'dp') {
 			$this->template->render('add');
@@ -324,6 +487,12 @@ class Purchase_order_payment extends Admin_Controller
 			JOIN dt_trans_po b ON b.id = a.no_ipp 
 			LEFT JOIN warehouse_adjustment c ON c.kode_trans = a.kode_trans
 			WHERE a.kode_trans IN ($in_clause) AND c.category = 'incoming stok'
+			AND NOT EXISTS (SELECT 1 FROM dt_trans_po_non_product x WHERE x.id = a.no_ipp AND FIND_IN_SET(x.no_po, REPLACE(c.no_ipp, ' ', '')))
+			UNION ALL
+
+			SELECT (m.qty_oke * x.hargasatuan)
+			FROM (" . $this->np_incoming_map_sql($in_clause) . ") m
+			JOIN dt_trans_po_non_product x ON x.id = m.dt_id
 			UNION ALL
 
 			SELECT (a.qty_oke * b.harga) FROM warehouse_adjustment_detail a 
@@ -445,14 +614,47 @@ class Purchase_order_payment extends Admin_Controller
 			$link_doc = 'uploads/invoice/' . $data_upload_po['file_name'];
 		}
 
+		// Receive Invoice DP/Progress/Retensi: kunci invoice dikirim form lewat no_po
+		// (no_surat PO biasa / no_po PNP... untuk PO Non Product). Fallback ke nomor_po.
+		if ($post['tipe_req'] == 'dp' && (!isset($post['no_po']) || $post['no_po'] === '')) {
+			$post['no_po'] = $post['nomor_po'];
+		}
+
 		$no_po = $post['no_po'];
 		$no_po1 = $post['nomor_po'];
 		$kurs = $this->clean_number($post['kurs']);
 
 		$no_invoice = $this->Pr_model->generate_no_invoice();
 
+		// Porsi biaya kirim (PO Non Product) untuk DP / Progress / Retensi.
+		// Dihitung ulang di server, tidak memakai nilai dari form.
+		$biaya_kirim_inc = 0;
 		if ($post['tipe_req'] == 'dp') {
-			$get_po = $this->db->get_where('tr_purchase_order', ['no_surat' => $post['nomor_po']])->row();
+			// PO Non Product: Value DP/Progress/Retensi = DPP + PPN (tanpa biaya kirim)
+			if ($this->is_np_key($post['no_po'])) {
+				$get_po_top = $this->get_po_by_key($post['no_po']);
+				$get_top_val = $this->db->get_where('tr_top_po', ['id' => $post['id_top']])->row();
+				if (!empty($get_po_top) && !empty($get_top_val)) {
+					$post['value_dp'] = number_format($this->get_value_top($post['no_po'], $get_po_top, $get_top_val), 2, '.', '');
+				}
+			}
+		} else {
+			// Receive Invoice Incoming: biaya kirim PO Non Product proporsional per qty diterima
+			$kirim_inc = $this->get_biaya_kirim_incoming($this->get_in_np(explode(',', str_replace(' ', '', $post['nomor_po']))));
+			$biaya_kirim_inc = $kirim_inc['total'];
+
+			if ($biaya_kirim_inc > 0 && trim((string) self::COA_BIAYA_KIRIM) === '') {
+				$this->db->trans_rollback();
+				echo json_encode([
+					'status' => 0,
+					'pesan' => 'COA Biaya Kirim belum diatur (COA_BIAYA_KIRIM di controller Purchase_order_payment). Hubungi admin sistem.'
+				]);
+				return;
+			}
+		}
+
+		if ($post['tipe_req'] == 'dp') {
+			$get_po = $this->get_po_by_key($post['no_po']);
 			$get_supplier = $this->db->get_where('new_supplier', ['kode_supplier' => $get_po->id_suplier])->row();
 
 			$insert_invoice = $this->db->insert('tr_invoice_po', [
@@ -531,6 +733,11 @@ class Purchase_order_payment extends Admin_Controller
 				print_r($this->db->error($insert_invoice));
 			}
 
+			// Simpan porsi biaya kirim (kolom opsional, lihat SQL ALTER TABLE tr_invoice_po ADD biaya_kirim)
+			if ($biaya_kirim_inc > 0 && $this->db->field_exists('biaya_kirim', 'tr_invoice_po')) {
+				$this->db->update('tr_invoice_po', ['biaya_kirim' => $biaya_kirim_inc], ['id' => $no_invoice]);
+			}
+
 			// Update settlement di tabel retur pembelian jika ada retur yang dipilih
 			$nilai_retur_settle = (float) $this->clean_number(isset($post['nilai_retur']) ? $post['nilai_retur'] : '0');
 			$ids_retur_pembelian = isset($post['id_retur_pembelian']) ? $post['id_retur_pembelian'] : '';
@@ -568,7 +775,7 @@ class Purchase_order_payment extends Admin_Controller
 		$get_users = $this->db->get_where('users', ['id_user' => $this->auth->user_id()])->row_array();
 
 		if ($post['tipe_req'] == 'dp') {
-			$get_po = $this->db->get_where('tr_purchase_order', ['no_surat' => $post['nomor_po']])->row();
+			$get_po = $this->get_po_by_key($post['no_po']);
 			$get_supplier = $this->db->get_where('new_supplier', ['kode_supplier' => $get_po->id_suplier])->row();
 
 			$get_top = $this->db->get_where('tr_top_po', ['id' => $post['id_top']])->row();
@@ -589,7 +796,7 @@ class Purchase_order_payment extends Admin_Controller
 					'bank_id' => $post['bank'],
 					'accnumber' => $post['no_bank'],
 					'accname' => $post['nm_acc_bank'],
-					'id_po' => $post['nomor_po']
+					'id_po' => $post['no_po']
 				]);
 				if (!$insert_expense) {
 					print_r($this->db->error($insert_expense));
@@ -623,9 +830,9 @@ class Purchase_order_payment extends Admin_Controller
 				$dpp_dp_idr = ($this->clean_number($post['total_pembelian']) * $kurs);
 				$dpp_dp = ($this->clean_number($post['total_pembelian']));
 
-				$update_uang_muka = $this->db->update('tr_purchase_order', ['uang_muka_idr' => $dpp_dp_idr], ['no_surat' => $no_po1]);
-				$update_uang_muka1 = $this->db->update('tr_purchase_order', ['uang_muka' => $dpp_dp], ['no_surat' => $no_po1]);
-				$update_kurs       = $this->db->update('tr_purchase_order', ['kurs_terima_invoice' => $kurs], ['no_surat' => $no_po1]);
+				$update_uang_muka = $this->update_po_by_key($no_po, ['uang_muka_idr' => $dpp_dp_idr]);
+				$update_uang_muka1 = $this->update_po_by_key($no_po, ['uang_muka' => $dpp_dp]);
+				$update_kurs       = $this->update_po_by_key($no_po, ['kurs_terima_invoice' => $kurs]);
 			}
 			if ($get_top->group_top == 77) {
 				$insert_expense = $this->db->insert('tr_expense', [
@@ -677,9 +884,9 @@ class Purchase_order_payment extends Admin_Controller
 				$dpp_dp_idr = ($this->clean_number($post['total_pembelian']) * $kurs);
 				$dpp_dp = ($this->clean_number($post['total_pembelian']));
 
-				$update_uang_muka = $this->db->update('tr_purchase_order', ['uang_muka_idr' => $dpp_dp_idr], ['no_surat' => $no_po1]);
-				$update_uang_muka1 = $this->db->update('tr_purchase_order', ['uang_muka' => $dpp_dp], ['no_surat' => $no_po1]);
-				$update_kurs       = $this->db->update('tr_purchase_order', ['kurs_terima_invoice' => $kurs], ['no_surat' => $no_po1]);
+				$update_uang_muka = $this->update_po_by_key($no_po, ['uang_muka_idr' => $dpp_dp_idr]);
+				$update_uang_muka1 = $this->update_po_by_key($no_po, ['uang_muka' => $dpp_dp]);
+				$update_kurs       = $this->update_po_by_key($no_po, ['kurs_terima_invoice' => $kurs]);
 			}
 			if ($get_top->group_top == 78) {
 				$insert_expense = $this->db->insert('tr_expense', [
@@ -791,7 +998,7 @@ class Purchase_order_payment extends Admin_Controller
 		}
 
 		if ($post['tipe_req'] == 'dp') {
-			$update_po = $this->db->update('tr_purchase_order', ['po_inv_create' => 1], ['no_surat' => $post['nomor_po']]);
+			$update_po = $this->update_po_by_key($post['no_po'], ['po_inv_create' => 1]);
 			if (!$update_po) {
 				print_r($this->db->error($update_po));
 				exit;
@@ -870,7 +1077,9 @@ class Purchase_order_payment extends Admin_Controller
 
 		$nilai_incoming = $total_pembelian;
 
-		$kode_trans = $clean_no_po;
+		// $clean_no_po hanya terisi di alur incoming. Untuk DP/Progress/Retensi, referensi kartu hutang = kunci PO
+		// (no_surat PO biasa / no_po PNP... PO Non Product).
+		$kode_trans = ($post['tipe_req'] == 'dp') ? $post['no_po'] : $clean_no_po;
 		$data_incoming = $this->db->select('
         g.no_po,
         h.no_surat,
@@ -885,66 +1094,85 @@ class Purchase_order_payment extends Admin_Controller
 			->get()
 			->result();
 
+		$biaya_kirim_inc_idr = 0;
+		if ($post['tipe_req'] != 'dp') {
+			$biaya_kirim_inc_idr = $biaya_kirim_inc * $kurs;
+
+			// Incoming PO Non Product (warehouse_adjustment) tidak tercakup query di atas,
+			// sehingga baris Unbill (debet DPP) dan nilai hutangnya tidak terjurnal. Tambahkan per PO.
+			$kode_inc_post = array_values(array_filter(explode(',', str_replace(' ', '', $post['nomor_po']))));
+
+			// Incoming PO Non Product yang sudah dijurnal saat Incoming Departemen:
+			// debet Unbill = Unbill yang dikredit saat incoming (sudah bersih diskon & DP).
+			$this->load->library('Np_incoming_jurnal');
+			$unbill_np_jurnal = $this->np_incoming_jurnal->get_unbill($kode_inc_post);
+			foreach ($unbill_np_jurnal['per_po'] as $no_po_np => $item_unbill) {
+				$data_incoming[] = (object) [
+					'no_po'       => $no_po_np,
+					'no_surat'    => $item_unbill['no_surat'],
+					'total_harga' => $item_unbill['unbill'],
+				];
+			}
+
+			// Incoming PO Non Product lama tanpa jurnal incoming: nilai barang penuh (perhitungan lama)
+			$in_np_jurnal = $this->get_in_np(array_values(array_diff($kode_inc_post, $unbill_np_jurnal['kode'])));
+			if ($in_np_jurnal !== "''") {
+				$data_incoming_np = $this->db->query("
+					SELECT d.no_po, b.no_surat, SUM(m.qty_oke * d.hargasatuan) AS total_harga
+					FROM (" . $this->np_incoming_map_sql($in_np_jurnal) . ") m
+					JOIN dt_trans_po_non_product d ON d.id = m.dt_id
+					JOIN tr_purchase_order_non_product b ON b.no_po = d.no_po
+					GROUP BY d.no_po, b.no_surat
+				")->result();
+				$data_incoming = array_merge($data_incoming, $data_incoming_np);
+			}
+		}
+
 		$nomor_jurnal = $jenis_jurnal . $no_po . rand(100, 999);
-		$payment_date = $post['invoice_date']; //date("Y-m-d");
+		// Tanggal jurnal: untuk incoming mengikuti Tanggal Faktur Pajak (fallback ke invoice_date).
+		// Tanggal invoice dan kartu hutang tetap memakai invoice_date.
+		$tgl_jurnal = $post['invoice_date'];
+		if ($post['tipe_req'] != 'dp' && !empty($post['tanggal_faktur_pajak'])) {
+			$tgl_jurnal = $post['tanggal_faktur_pajak'];
+		}
+		$payment_date = $tgl_jurnal; //date("Y-m-d");
 		$det_Jurnaltes1 = array();
 		if ($post['tipe_req'] == 'dp') {
+			// Jurnal Receive Invoice DP / Progress / Retensi (COA dari konstanta class, bukan template JV001/JV004):
+			//   Dr Uang Muka Pembelian   (DPP)
+			//   Dr PPN Dibayar Dimuka    (PPN)
+			//      Cr Hutang Dagang      (DPP + PPN)
 			if ($total_pembelian > 0) {
-				foreach ($datajurnal1 as $rec) {
-					if ($rec->parameter_no == "1") {
+				$ket_dp = 'PO ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama;
+				$baris_dp = [
+					[self::COA_UANG_MUKA_PEMBELIAN, $total_pembelian, 0],
+					[self::COA_PPN_DIBAYAR_DIMUKA, $nilai_ppn, 0],
+					[self::COA_HUTANG_DAGANG, 0, $total_pembelian + $nilai_ppn],
+				];
 
-						$det_Jurnaltes1[] = array(
-							'nomor' => $nomor_jurnal,
-							'tanggal' => $payment_date,
-							'tipe' => 'JV',
-							'no_perkiraan' => $rec->no_perkiraan,
-							'keterangan' => 'PO ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama,
-							'no_reff' => $post['nomor_invoice'],
-							'debet' => $total_pembelian,
-							'kredit' => 0,
-							'no_request' => $post['nomor_po'],
-							'jenis_jurnal' => $jenis_jurnal,
-							'nocust' => $kode_supplier,
-							'stspos' => '1'
-						);
-						$totalunbill = $total_pembelian;
-						$coaunbill = $rec->no_perkiraan;
-					}
-					if ($rec->parameter_no == "2") {
-						$det_Jurnaltes1[] = array(
-							'nomor' => $nomor_jurnal,
-							'tanggal' => $payment_date,
-							'tipe' => 'JV',
-							'no_perkiraan' => $rec->no_perkiraan,
-							'keterangan' => 'PO ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama,
-							'no_reff' => $post['nomor_invoice'],
-							'debet' => 0,
-							'kredit' => $total_pembelian + $nilai_ppn,
-							'no_request' => $post['nomor_po'],
-							'jenis_jurnal' => $jenis_jurnal,
-							'nocust' => $kode_supplier,
-							'stspos' => '1'
-						);
-						$totalap = $total_pembelian + $nilai_ppn;
-						$coaap = $rec->no_perkiraan;
-					}
-					if ($rec->parameter_no == "3") {
-						$det_Jurnaltes1[] = array(
-							'nomor' => $nomor_jurnal,
-							'tanggal' => $payment_date,
-							'tipe' => 'JV',
-							'no_perkiraan' => $rec->no_perkiraan,
-							'keterangan' => 'PO ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama,
-							'no_reff' => $post['nomor_invoice'],
-							'debet' => $nilai_ppn,
-							'kredit' => 0,
-							'no_request' => $post['nomor_po'],
-							'jenis_jurnal' => $jenis_jurnal,
-							'nocust' => $kode_supplier,
-							'stspos' => '1'
-						);
-					}
+				foreach ($baris_dp as $baris) {
+					if ($baris[1] <= 0 && $baris[2] <= 0) continue;
+
+					$det_Jurnaltes1[] = array(
+						'nomor' => $nomor_jurnal,
+						'tanggal' => $payment_date,
+						'tipe' => 'JV',
+						'no_perkiraan' => $baris[0],
+						'keterangan' => $ket_dp,
+						'no_reff' => $post['nomor_invoice'],
+						'debet' => $baris[1],
+						'kredit' => $baris[2],
+						'no_request' => $post['nomor_po'],
+						'jenis_jurnal' => $jenis_jurnal,
+						'nocust' => $kode_supplier,
+						'stspos' => '1'
+					);
 				}
+
+				$totalunbill = $total_pembelian;
+				$coaunbill = self::COA_UANG_MUKA_PEMBELIAN;
+				$totalap = $total_pembelian + $nilai_ppn;
+				$coaap = self::COA_HUTANG_DAGANG;
 			}
 		} else {
 			if ($total_pembelian > 0) {
@@ -998,13 +1226,13 @@ class Purchase_order_payment extends Admin_Controller
 							'keterangan' => 'Receive Invoice Incoming ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama,
 							'no_reff' => $post['nomor_invoice'],
 							'debet' => 0,
-							'kredit' => $totalunbill + $nilai_ppn,
+							'kredit' => $totalunbill + $nilai_ppn + $biaya_kirim_inc_idr,
 							'no_request' => $post['nomor_po'],
 							'jenis_jurnal' => $jenis_jurnal,
 							'nocust' => $kode_supplier,
 							'stspos' => '1'
 						);
-						$totalap = $totalunbill + $nilai_ppn;
+						$totalap = $totalunbill + $nilai_ppn + $biaya_kirim_inc_idr;
 						$coaap = $rec->no_perkiraan;
 					}
 
@@ -1042,6 +1270,25 @@ class Purchase_order_payment extends Admin_Controller
 					// 	);
 					// }
 				}
+
+				// Debet biaya kirim PO Non Product (proporsional qty incoming, tanpa PPN).
+				// Kreditnya sudah ikut di baris hutang (parameter 3).
+				if ($biaya_kirim_inc_idr > 0) {
+					$det_Jurnaltes1[] = array(
+						'nomor' => $nomor_jurnal,
+						'tanggal' => $payment_date,
+						'tipe' => 'JV',
+						'no_perkiraan' => self::COA_BIAYA_KIRIM,
+						'keterangan' => 'Biaya Kirim Incoming ' . $post['nomor_po'] . ', FP:' . $post['nomor_faktur_pajak'] . ', Sup:' . $nama,
+						'no_reff' => $post['nomor_invoice'],
+						'debet' => $biaya_kirim_inc_idr,
+						'kredit' => 0,
+						'no_request' => $post['nomor_po'],
+						'jenis_jurnal' => $jenis_jurnal,
+						'nocust' => $kode_supplier,
+						'stspos' => '1'
+					);
+				}
 			}
 		}
 		$insert_jurnaltras = $this->db->insert_batch('jurnaltras', $det_Jurnaltes1);
@@ -1052,18 +1299,20 @@ class Purchase_order_payment extends Admin_Controller
 
 		//auto jurnal
 
+		// $tanggal (invoice_date) dipakai kartu hutang; $tanggal_jv dipakai jurnal GL
 		$tanggal = $post['invoice_date'];
-		$Bln	= substr($tanggal, 5, 2);
-		$Thn	= substr($tanggal, 0, 4);
+		$tanggal_jv = $tgl_jurnal;
+		$Bln	= substr($tanggal_jv, 5, 2);
+		$Thn	= substr($tanggal_jv, 0, 4);
 		$total	= 0;
 		$sum_debet  = 0.0;
 		$sum_kredit = 0.0;
-		$Nomor_JV = $this->Jurnal_model->get_Nomor_Jurnal_Sales('101', $tanggal);
+		$Nomor_JV = $this->Jurnal_model->get_Nomor_Jurnal_Sales('101', $tanggal_jv);
 		foreach ($det_Jurnaltes1 as $vals) {
 			$datadetail = array(
 				'tipe'			=> 'JV',
 				'nomor'			=> $Nomor_JV,
-				'tanggal'		=> $tanggal,
+				'tanggal'		=> $tanggal_jv,
 				'no_perkiraan'	=> $vals['no_perkiraan'],
 				'keterangan'	=> $vals['keterangan'],
 				'no_reff'		=> $vals['no_reff'],
@@ -1107,7 +1356,7 @@ class Purchase_order_payment extends Admin_Controller
 			$insert_pembulatan = $this->db->insert(DBACC . '.jurnal', array(
 				'tipe'         => 'JV',
 				'nomor'        => $Nomor_JV,
-				'tanggal'      => $tanggal,
+				'tanggal'      => $tanggal_jv,
 				'no_perkiraan' => '7201-01-06', // Biaya Pembulatan
 				'keterangan'   => 'Biaya Pembulatan Receive Invoice ' . $no_invoice,
 				'no_reff'      => $post['nomor_invoice'],
@@ -1124,7 +1373,7 @@ class Purchase_order_payment extends Admin_Controller
 		$keterangan		= 'Receive Invoice ' . $no_invoice;
 		$dataJVhead = array(
 			'nomor' 	    	=> $Nomor_JV,
-			'tgl'	         	=> $tanggal,
+			'tgl'	         	=> $tanggal_jv,
 			'jml'	            => $total,
 			'bulan'	            => $Bln,
 			'tahun'	            => $Thn,
@@ -1294,6 +1543,18 @@ class Purchase_order_payment extends Admin_Controller
 				$nm_supplier[] = $item_nm_supplier->nm_supplier;
 			}
 
+			// Fallback: supplier dari PO Non Product
+			if (count($nm_supplier) < 1 && $no_ipp !== '') {
+				$this->db->select('b.nama as nm_supplier');
+				$this->db->from('tr_purchase_order_non_product a');
+				$this->db->join('new_supplier b', 'b.kode_supplier = a.id_suplier', 'left');
+				$this->db->where_in('a.no_po', explode(',', str_replace(' ', '', $no_ipp)));
+				$this->db->group_by('b.nama');
+				foreach ($this->db->get()->result() as $item_nm_supplier_np) {
+					$nm_supplier[] = $item_nm_supplier_np->nm_supplier;
+				}
+			}
+
 			if (count($nm_supplier) > 0) {
 				$nm_supplier = implode(', ', $nm_supplier);
 			} else {
@@ -1348,20 +1609,7 @@ class Purchase_order_payment extends Admin_Controller
 	{
 		$kode_supplier = $this->input->post('kode_supplier');
 
-		$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-		$this->db->from('tr_purchase_order a');
-		$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-		$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-		$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-		$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-		$this->db->where('e.group_top', 76);
-		$this->db->where('a.status', '2');
-		$this->db->order_by('a.created_on', 'desc');
-		if ($kode_supplier !== '') {
-			$this->db->where('a.id_suplier', $kode_supplier);
-		}
-		$this->db->group_by('e.id');
-		$get_list_po = $this->db->get()->result_array();
+		$get_list_po = $this->get_list_top_po(76, $kode_supplier);
 
 		$hasil = '
 			<table class="table table-bordered table_req_pay_dp">
@@ -1449,9 +1697,9 @@ class Purchase_order_payment extends Admin_Controller
 
 
 			$view_btn = '';
-			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['no_surat'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
+			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['inv_key'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
 			if ($close == 1) {
-				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['no_surat'], 'id_top' => $item['id_top']])->row_array();
+				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['inv_key'], 'id_top' => $item['id_top']])->row_array();
 
 				$view_btn = '<button type="button" class="btn btn-sm btn-info view" data-id="' . $get_invoice['id'] . '" data-id_top="' . $get_invoice['id_top'] . '" data-tipe="dp" title="view"><i class="fa fa-eye"></i></button>';
 				$req_pay_btn = '';
@@ -1468,7 +1716,7 @@ class Purchase_order_payment extends Admin_Controller
 			$get_invoice = $this->db->select('a.*')
 				->from('tr_invoice_po a')
 				->where('a.id_top', $item['id_top'])
-				->like('a.no_po', $item['no_surat'])
+				->like('a.no_po', $item['inv_key'])
 				->get()
 				->result();
 
@@ -1516,20 +1764,7 @@ class Purchase_order_payment extends Admin_Controller
 	{
 		$kode_supplier = $this->input->post('kode_supplier');
 
-		$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-		$this->db->from('tr_purchase_order a');
-		$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-		$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-		$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-		$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-		$this->db->where('e.group_top', 77);
-		$this->db->where('a.status', '2');
-		$this->db->order_by('a.created_on', 'desc');
-		if ($kode_supplier !== '') {
-			$this->db->where('a.id_suplier', $kode_supplier);
-		}
-		$this->db->group_by('e.id');
-		$get_list_po = $this->db->get()->result_array();
+		$get_list_po = $this->get_list_top_po(77, $kode_supplier);
 
 		$hasil = '
 			<table class="table table-bordered table_req_pay_pro">
@@ -1617,9 +1852,9 @@ class Purchase_order_payment extends Admin_Controller
 
 
 			$view_btn = '';
-			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['no_surat'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
+			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['inv_key'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
 			if ($close == 1) {
-				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['no_surat'], 'id_top' => $item['id_top']])->row_array();
+				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['inv_key'], 'id_top' => $item['id_top']])->row_array();
 
 				$view_btn = '<button type="button" class="btn btn-sm btn-info view" data-id="' . $get_invoice['id'] . '" data-id_top="' . $get_invoice['id_top'] . '" data-tipe="dp" title="view"><i class="fa fa-eye"></i></button>';
 				$req_pay_btn = '';
@@ -1635,7 +1870,7 @@ class Purchase_order_payment extends Admin_Controller
 			$get_invoice = $this->db->select('a.*')
 				->from('tr_invoice_po a')
 				->where('a.id_top', $item['id_top'])
-				->like('a.no_po', $item['no_surat'])
+				->like('a.no_po', $item['inv_key'])
 				->get()
 				->result();
 
@@ -1683,20 +1918,7 @@ class Purchase_order_payment extends Admin_Controller
 	{
 		$kode_supplier = $this->input->post('kode_supplier');
 
-		$this->db->select('a.*, b.nm_lengkap, c.nama as nm_supplier, IF(SUM(d.persen_dp) IS NULL, 0, SUM(d.persen_dp)) as ttl_persen_dp, e.id as id_top, e.progress, e.nilai as nilai_top, e.keterangan as keterangan_top');
-		$this->db->from('tr_purchase_order a');
-		$this->db->join('users b', 'b.id_user = a.created_by', 'left');
-		$this->db->join('new_supplier c', 'c.kode_supplier = a.id_suplier', 'left');
-		$this->db->join('tr_top_po e', 'e.no_po = a.no_po');
-		$this->db->join('tr_invoice_po d', 'd.no_po = a.no_surat AND d.id_top = e.id', 'left');
-		$this->db->where('e.group_top', 78);
-		$this->db->where('a.status', '2');
-		$this->db->order_by('a.created_on', 'desc');
-		if ($kode_supplier !== '') {
-			$this->db->where('a.id_suplier', $kode_supplier);
-		}
-		$this->db->group_by('e.id');
-		$get_list_po = $this->db->get()->result_array();
+		$get_list_po = $this->get_list_top_po(78, $kode_supplier);
 
 		$hasil = '
 			<table class="table table-bordered table_req_pay_ret">
@@ -1784,9 +2006,9 @@ class Purchase_order_payment extends Admin_Controller
 
 
 			$view_btn = '';
-			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['no_surat'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
+			$req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['inv_key'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
 			if ($close == 1) {
-				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['no_surat'], 'id_top' => $item['id_top']])->row_array();
+				$get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['inv_key'], 'id_top' => $item['id_top']])->row_array();
 
 				$view_btn = '<button type="button" class="btn btn-sm btn-info view" data-id="' . $get_invoice['id'] . '" data-id_top="' . $get_invoice['id_top'] . '" data-tipe="dp" title="view"><i class="fa fa-eye"></i></button>';
 				$req_pay_btn = '';
@@ -1802,7 +2024,7 @@ class Purchase_order_payment extends Admin_Controller
 			$get_invoice = $this->db->select('a.*')
 				->from('tr_invoice_po a')
 				->where('a.id_top', $item['id_top'])
-				->like('a.no_po', $item['no_surat'])
+				->like('a.no_po', $item['inv_key'])
 				->get()
 				->result();
 
@@ -1925,8 +2147,45 @@ class Purchase_order_payment extends Admin_Controller
 			}
 		}
 
+		// Incoming dari PO Non Product: nomor PO, total, dan supplier diambil dari tabel PO non product
+		$np_total = [];
+		$np_supplier = [];
+		foreach ($get_list_inc as $item) {
+			if ($item['tipe_incoming'] !== 'incoming stok' && $item['tipe_incoming'] !== 'incoming non rutin') {
+				continue;
+			}
+
+			$get_np = $this->db->query("
+				SELECT b.no_surat, s.nama as nm_supplier, SUM(m.qty_oke * d.hargasatuan) as ttl_harga
+				FROM (" . $this->np_incoming_map_sql($this->db->escape($item['kode_trans'])) . ") m
+				JOIN dt_trans_po_non_product d ON d.id = m.dt_id
+				JOIN tr_purchase_order_non_product b ON b.no_po = d.no_po
+				LEFT JOIN new_supplier s ON s.kode_supplier = b.id_suplier
+				GROUP BY b.no_surat, s.nama
+			")->result();
+
+			if (!empty($get_np)) {
+				$list_no_po_np = [];
+				$list_supplier_np = [];
+				$ttl_np = 0;
+				foreach ($get_np as $row_np) {
+					$list_no_po_np[] = $row_np->no_surat;
+					if (!empty($row_np->nm_supplier)) {
+						$list_supplier_np[] = $row_np->nm_supplier;
+					}
+					$ttl_np += $row_np->ttl_harga;
+				}
+				$no_po[$item['kode_trans']] = implode(', ', array_unique($list_no_po_np));
+				$total_invoice[$item['kode_trans']] = $ttl_np;
+				$np_total[$item['kode_trans']] = $ttl_np;
+				$np_supplier[$item['kode_trans']] = implode(', ', array_unique($list_supplier_np));
+			}
+		}
+
 		$get_supplier = $this->db->get('new_supplier')->result();
 
+		$this->template->set('np_total', $np_total);
+		$this->template->set('np_supplier', $np_supplier);
 		$this->template->set('list_inc', $get_list_inc);
 		$this->template->set('no_po', $no_po);
 		$this->template->set('total_invoice', $total_invoice);
@@ -1995,6 +2254,33 @@ class Purchase_order_payment extends Admin_Controller
 		echo count($get_checked_invoice);
 	}
 
+	/**
+	 * Subquery pemetaan detail incoming -> baris dt_trans_po_non_product.
+	 * Kolom hasil: kode_trans, qty_oke, dt_id (id dt_trans_po_non_product).
+	 *
+	 * - incoming stok     : warehouse_adjustment_detail.no_ipp = dt_trans_po_non_product.id
+	 *                       dan no_po baris tersebut ada di warehouse_adjustment.no_ipp
+	 * - incoming non rutin: warehouse_adjustment_detail.id_po_detail = dt_trans_po_non_product.id
+	 *                       dan warehouse_adjustment_detail.no_ipp = no_surat PO non product
+	 *
+	 * @param string $in_list daftar kode_trans yang sudah di-escape, contoh: 'TRS1','TRS2'
+	 */
+	private function np_incoming_map_sql($in_list)
+	{
+		return "
+			SELECT a.kode_trans, a.qty_oke, d.id AS dt_id
+			FROM warehouse_adjustment_detail a
+			JOIN warehouse_adjustment c ON c.kode_trans = a.kode_trans
+			JOIN dt_trans_po_non_product d ON (
+				(c.category = 'incoming stok' AND d.id = a.no_ipp AND FIND_IN_SET(d.no_po, REPLACE(c.no_ipp, ' ', '')))
+				OR
+				(c.category = 'incoming non rutin' AND d.id = a.id_po_detail
+					AND d.no_po IN (SELECT p.no_po FROM tr_purchase_order_non_product p WHERE p.no_surat = a.no_ipp))
+			)
+			WHERE a.kode_trans IN ($in_list)
+		";
+	}
+
 	public function rec_invoice_btn()
 	{
 		$userId = $this->auth->user_id();
@@ -2014,7 +2300,37 @@ class Purchase_order_payment extends Admin_Controller
 		}
 
 		// Helper untuk string IN clause (untuk query manual)
-		$in_clause = "'" . implode("','", $no_incoming) . "'";
+		$in_clause = "'" . implode("','", array_map([$this->db, 'escape_str'], $no_incoming)) . "'";
+
+		// Pisahkan incoming yang berasal dari PO Non Product.
+		// Ciri: category 'incoming stok', warehouse_adjustment_detail.no_ipp = id dt_trans_po_non_product,
+		// dan no_po detail tersebut ada di header warehouse_adjustment.no_ipp.
+		$np_kode = [];
+		$res_np = $this->db->query("SELECT DISTINCT m.kode_trans FROM (" . $this->np_incoming_map_sql($in_clause) . ") m")->result();
+		foreach ($res_np as $item_np) {
+			$np_kode[] = $item_np->kode_trans;
+		}
+		$mat_kode = array_values(array_diff($no_incoming, $np_kode));
+
+		// $in_np  : incoming PO non product
+		// $in_clause : incoming selain PO non product (logika lama tidak berubah)
+		$in_np = !empty($np_kode) ? "'" . implode("','", array_map([$this->db, 'escape_str'], $np_kode)) . "'" : "''";
+		$in_clause = !empty($mat_kode) ? "'" . implode("','", array_map([$this->db, 'escape_str'], $mat_kode)) . "'" : "''";
+
+		// Incoming PO Non Product yang SUDAH dijurnal saat Incoming Departemen (Dr biaya / Cr Uang Muka / Cr Unbill):
+		// tagihan = Unbill (sudah bersih diskon & DP) + PPN atas Unbill, tanpa potong DP lagi.
+		// Incoming lama tanpa jurnal incoming ($in_np_legacy) tetap memakai perhitungan lama.
+		$this->load->library('Np_incoming_jurnal');
+		$unbill_np = $this->np_incoming_jurnal->get_unbill($np_kode);
+		$np_kode_legacy = array_values(array_diff($np_kode, $unbill_np['kode']));
+		$in_np_legacy = !empty($np_kode_legacy) ? "'" . implode("','", array_map([$this->db, 'escape_str'], $np_kode_legacy)) . "'" : "''";
+
+		$unbill_np_total = 0;
+		$ppn_np = 0;
+		foreach ($unbill_np['per_po'] as $item_unbill) {
+			$unbill_np_total += $item_unbill['unbill'];
+			$ppn_np += round($item_unbill['unbill'] * $item_unbill['ppn_persen'] / 100, 2);
+		}
 
 		// 2. Ambil data PO, PPN, dan Kurs
 		$arr_no_po = [];
@@ -2057,6 +2373,36 @@ class Purchase_order_payment extends Admin_Controller
 			$kurs_terima_barang = ($item->matauang == 'IDR') ? 1 : $item->kurs_terima_barang;
 		}
 
+		// 2b. Data PO Non Product (tidak punya uang muka / kurs terima barang, kurs mengikuti default 1)
+		if ($in_np !== "''") {
+			$get_no_po_np = $this->db->query("
+				SELECT b.no_surat, b.total_ppn, b.uang_muka_idr
+				FROM (" . $this->np_incoming_map_sql($in_np) . ") m
+				JOIN dt_trans_po_non_product a ON a.id = m.dt_id
+				JOIN tr_purchase_order_non_product b ON b.no_po = a.no_po
+				GROUP BY b.no_po
+			")->result();
+			foreach ($get_no_po_np as $item) {
+				$arr_no_po[] = $item->no_surat;
+				$ppn_asli += $item->total_ppn;
+			}
+		}
+
+		// DP (uang muka) PO Non Product hanya dipotong untuk incoming lama tanpa jurnal incoming.
+		// Incoming yang sudah dijurnal sudah mengkredit Uang Muka, jadi tidak dipotong lagi.
+		if ($in_np_legacy !== "''") {
+			$get_um_np = $this->db->query("
+				SELECT b.no_po, b.uang_muka_idr
+				FROM (" . $this->np_incoming_map_sql($in_np_legacy) . ") m
+				JOIN dt_trans_po_non_product a ON a.id = m.dt_id
+				JOIN tr_purchase_order_non_product b ON b.no_po = a.no_po
+				GROUP BY b.no_po
+			")->result();
+			foreach ($get_um_np as $item) {
+				$uang_muka_idr += (float) $item->uang_muka_idr;
+			}
+		}
+
 		// 3. Ambil Data Supplier
 		$query_supplier = "
         SELECT c.nama, c.kode_supplier FROM dt_trans_po a 
@@ -2078,6 +2424,17 @@ class Purchase_order_payment extends Admin_Controller
         GROUP BY c.nama
     ";
 		$res_supplier = $this->db->query($query_supplier)->result();
+		if ($in_np !== "''") {
+			$res_supplier_np = $this->db->query("
+				SELECT c.nama, c.kode_supplier
+				FROM (" . $this->np_incoming_map_sql($in_np) . ") m
+				JOIN dt_trans_po_non_product a ON a.id = m.dt_id
+				JOIN tr_purchase_order_non_product b ON b.no_po = a.no_po
+				LEFT JOIN new_supplier c ON c.kode_supplier = b.id_suplier
+				GROUP BY c.kode_supplier
+			")->result();
+			$res_supplier = array_merge($res_supplier, $res_supplier_np);
+		}
 		$nm_supplier = implode(', ', array_unique(array_column($res_supplier, 'nama')));
 		$kode_supplier = implode(',', array_unique(array_column($res_supplier, 'kode_supplier')));
 
@@ -2096,6 +2453,16 @@ class Purchase_order_payment extends Admin_Controller
         GROUP BY b.matauang
     ";
 		$res_curr = $this->db->query($query_curr)->result();
+		if ($in_np !== "''") {
+			$res_curr_np = $this->db->query("
+				SELECT b.matauang
+				FROM (" . $this->np_incoming_map_sql($in_np) . ") m
+				JOIN dt_trans_po_non_product a ON a.id = m.dt_id
+				JOIN tr_purchase_order_non_product b ON b.no_po = a.no_po
+				GROUP BY b.matauang
+			")->result();
+			$res_curr = array_merge($res_curr, $res_curr_np);
+		}
 		$currency = implode(', ', array_filter(array_unique(array_column($res_curr, 'matauang'))));
 
 		// 5. Hitung DP (Ditambahkan filter ID = 76 pada tr_top_po)
@@ -2167,6 +2534,18 @@ class Purchase_order_payment extends Admin_Controller
 		$res_ttl = $this->db->query($query_ttl)->result();
 		foreach ($res_ttl as $row) $total_invoice += $row->subtotal;
 
+		// Total incoming PO Non Product lama tanpa jurnal incoming (qty_oke * hargasatuan di dt_trans_po_non_product)
+		if ($in_np_legacy !== "''") {
+			$res_ttl_np = $this->db->query("
+				SELECT SUM(m.qty_oke * b.hargasatuan) as subtotal
+				FROM (" . $this->np_incoming_map_sql($in_np_legacy) . ") m
+				JOIN dt_trans_po_non_product b ON b.id = m.dt_id
+			")->row();
+			if (!empty($res_ttl_np)) {
+				$total_invoice += $res_ttl_np->subtotal;
+			}
+		}
+
 		// 7. Hitung Diskon
 		$nilai_disc = 0;
 		// Diskon Material & Stok (Disederhanakan logikanya)
@@ -2192,13 +2571,28 @@ class Purchase_order_payment extends Admin_Controller
 			$nilai_disc += ($row->hargasatuan * $row->qty_oke * $p / 100);
 		}
 
+		// Diskon PO Non Product lama (persen_disc item, jika kosong pakai persen_disc header PO).
+		// Incoming yang sudah dijurnal: diskon sudah termasuk di nilai Unbill.
+		if ($in_np_legacy !== "''") {
+			$res_disc_np = $this->db->query("
+				SELECT m.qty_oke, b.hargasatuan, b.persen_disc as p_item, c.persen_disc as p_po
+				FROM (" . $this->np_incoming_map_sql($in_np_legacy) . ") m
+				JOIN dt_trans_po_non_product b ON b.id = m.dt_id
+				JOIN tr_purchase_order_non_product c ON c.no_po = b.no_po
+			")->result();
+			foreach ($res_disc_np as $row) {
+				$p = ($row->p_item > 0) ? $row->p_item : $row->p_po;
+				$nilai_disc += ($row->hargasatuan * $row->qty_oke * $p / 100);
+			}
+		}
+
 		// Jika diskon masih 0, cek diskon Asset
-		if ($nilai_disc <= 0) {
+		if ($nilai_disc <= 0 && !empty($mat_kode)) {
 			$res_disc_asset = $this->db->select('a.qty_oke, c.hargasatuan, c.persen_disc as p_item, b.persen_disc as p_po')
 				->from('warehouse_adjustment_detail a')
 				->join('tr_purchase_order b', 'b.no_surat = a.no_ipp')
 				->join('dt_trans_po c', 'c.no_po = b.no_po AND c.namamaterial = a.nm_material', 'left')
-				->where_in('a.kode_trans', $no_incoming)
+				->where_in('a.kode_trans', $mat_kode)
 				->get()->result();
 
 			foreach ($res_disc_asset as $row) {
@@ -2212,7 +2606,16 @@ class Purchase_order_payment extends Admin_Controller
 		// PPN dihitung 11% dari total invoice final
 		$nilai_ppn = $total_invoice_final * 11 / 100;
 
-		$nilai_req_payment = (($total_invoice_final + $nilai_ppn) - $uang_muka_idr);
+		// PO Non Product yang sudah dijurnal incoming: Unbill (IDR) + PPN sesuai persen PPN PO
+		$total_invoice_final += $unbill_np_total;
+		$nilai_ppn += $ppn_np;
+		$total_invoice += $unbill_np_total;
+
+		// Biaya kirim PO Non Product, proporsional qty yang diterima (tanpa PPN)
+		$kirim_inc = $this->get_biaya_kirim_incoming($in_np);
+		$biaya_kirim = $kirim_inc['total'] * $kurs_terima_barang;
+
+		$nilai_req_payment = (($total_invoice_final + $nilai_ppn + $biaya_kirim) - $uang_muka_idr);
 
 		// 9. Ambil total sisa retur berdasarkan supplier
 		$arr_supplier = array_map('trim', explode(',', $kode_supplier));
@@ -2251,6 +2654,7 @@ class Purchase_order_payment extends Admin_Controller
 			'kode_supplier'     => $kode_supplier,
 			'currency'          => $currency,
 			'value_dp'          => $uang_muka_idr,
+			'biaya_kirim'       => $biaya_kirim,
 			'total_incoming'    => $total_invoice,
 			'total_invoice'     => $total_invoice_final,
 			'nilai_disc'        => $nilai_disc,

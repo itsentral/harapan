@@ -48,6 +48,12 @@ foreach ($results['result_payment'] as $item) {
 			$nm_supplier[] = $item_supplier->nama;
 		}
 	}
+
+	// Fallback: PO Non Product tidak ada di tr_purchase_order, ambil supplier dari invoice
+	if (!empty($get_rec_invoice) && strpos((string) $get_rec_invoice->no_po, 'PNP') === 0 && trim((string) $get_rec_invoice->id_supplier) !== '' && !isset($kode_supplier[trim((string) $get_rec_invoice->id_supplier)])) {
+		$kode_supplier[trim((string) $get_rec_invoice->id_supplier)] = trim((string) $get_rec_invoice->id_supplier);
+		$nm_supplier[] = trim((string) $get_rec_invoice->nm_supplier);
+	}
 }
 ?>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/chosen/1.8.7/chosen.min.css" integrity="sha512-yVvxUQV0QESBt1SyZbNJMAwyKvFTLMyXSyBHDO4BG5t7k/Lw34tyqlSDlKIrIENIzCl+RVUNjmCPG+V/GMesRw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -117,10 +123,15 @@ foreach ($results['result_payment'] as $item) {
 							?>
 						</select>
 					</td>
-					<td width="15%" style="">Request Payment</td>
+					<?php
+					// Payment Bank sebenarnya ada di header tr_payment_paid. payment_approve.payment_bank hanya nilai per baris dokumen.
+					$header_paid = (!empty($results['payment_header'])) ? $results['payment_header'] : null;
+					$payment_bank_header = ($header_paid !== null) ? (float) $header_paid->payment_bank : (float) $results['result_header']->payment_bank;
+					?>
+					<td width="15%" style="">Payment Bank</td>
 					<td width="5%" class="text-center">:</td>
 					<td width="25%">
-						<input type="text" name="payment_bank" id="" class="form-control form-control-sm text-right input_payment_bank auto_num" value="<?= number_format($results['result_header']->payment_bank, 2) ?>" readonly>
+						<input type="text" name="payment_bank" id="" class="form-control form-control-sm text-right input_payment_bank auto_num" value="<?= number_format($payment_bank_header, 2) ?>" readonly>
 					</td>
 				</tr>
 				<!-- <tr>
@@ -233,6 +244,11 @@ foreach ($results['result_payment'] as $item) {
 							}
 						}
 
+						// Fallback: PO Non Product, ambil nama supplier dari invoice
+						if (empty($nm_supplier) && !empty($get_rec_invoice) && strpos((string) $get_rec_invoice->no_po, 'PNP') === 0 && trim((string) $get_rec_invoice->nm_supplier) !== '') {
+							$nm_supplier[] = trim((string) $get_rec_invoice->nm_supplier);
+						}
+
 						$nm_supplier = implode(', ', $nm_supplier);
 
 						$nilai_ppn = (($nilai_utuh * $persen_progress / 100) * 11 / 100);
@@ -265,10 +281,17 @@ foreach ($results['result_payment'] as $item) {
 						echo '<input type="text" class="form-control form-control-sm" name="dt[' . $no . '][nilai_pph]" data-id="' . $item->id . '" value="' . number_format($item->total_pph, 2) . '" readonly>';
 						echo '</td>';
 						echo '<td class="text-right"><input type="hidden" name="dt[' . $no . '][nilai_ppn]" class="nilai_ppn_' . $item->id . '" value="' . $nilai_ppn . '">' . number_format($nilai_ppn, 2) . '</td>';
-						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_pph + $nilai_ppn, 2) . '</td>';
+						// Jalur PO (Pembayaran PR): Request Payment sudah termasuk PPN, jadi PPN tidak ditambahkan.
+						// Jalur Non PR: Payment = Request - PPh + PPN.
+						$get_exp_row = $this->db->select('exp_inv_po')->get_where('tr_expense', ['no_doc' => $item->no_doc])->row();
+						$is_po_row = (!empty($get_exp_row) && (int) $get_exp_row->exp_inv_po === 1);
+						$ppn_dipakai = $is_po_row ? 0 : $nilai_ppn;
+						$jalur_po_view = $is_po_row; // satu pembayaran hanya berisi satu jalur
+
+						echo '<td class="text-right payment_col_' . $item->id . '">' . number_format($item->jumlah - $nilai_pph + $ppn_dipakai, 2) . '</td>';
 						echo '</tr>';
 
-						$total_payment += ($item->jumlah - $nilai_pph + $nilai_ppn);
+						$total_payment += ($item->jumlah - $nilai_pph + $ppn_dipakai);
 						$total_ppn += ($nilai_ppn);
 						$total_payment_bank += ($item->jumlah);
 						$total_pph += ($item->total_pph);
@@ -313,7 +336,27 @@ foreach ($results['result_payment'] as $item) {
 					<tr>
 						<td colspan="5"></td>
 						<td>Kontrol</td>
-						<td class="text-right kontrol_col"><?= number_format($results['result_header']->payment_bank - $total_payment, 2) ?></td>
+						<?php
+						// Form non-PO, Ditanggung Penerima: Payment Bank = total payment - payment bank charge.
+						// Tanpa kolom baru, mode dikenali dari header: bank_charge = 0 dengan payment_bank_charge > 0
+						// (Ditanggung Perusahaan menyimpan bank_charge = payment_bank_charge).
+						$potong_admin_penerima = 0;
+						if ($header_paid !== null && empty($jalur_po_view)) {
+							if (isset($header_paid->admin_ditanggung) && $header_paid->admin_ditanggung !== null && $header_paid->admin_ditanggung !== '') {
+								$is_penerima_view = ($header_paid->admin_ditanggung === 'penerima');
+							} else {
+								$is_penerima_view = ((float) $header_paid->payment_bank_charge > 0 && (float) $header_paid->bank_charge == 0);
+							}
+							if ($is_penerima_view) {
+								$potong_admin_penerima = (float) $header_paid->payment_bank_charge;
+							}
+						}
+						$kontrol_view = $payment_bank_header - ($total_payment - $potong_admin_penerima);
+						if (abs($kontrol_view) < 0.01) {
+							$kontrol_view = 0;
+						}
+						?>
+						<td class="text-right kontrol_col"><?= number_format($kontrol_view, 2) ?></td>
 					</tr>
 				</tbody>
 			</table>
@@ -321,7 +364,7 @@ foreach ($results['result_payment'] as $item) {
 			<input type="hidden" name="total_payment" class="total_payment" value="<?= $total_payment ?>">
 			<input type="hidden" name="total_ppn" class="total_ppn" value="<?= $total_ppn ?>">
 			<input type="hidden" name="total_payment_bank" class="total_payment_bank" value="<?= $total_payment_bank ?>">
-			<input type="hidden" name="kontrol" class="kontrol" value="<?= ($results['result_header']->payment_bank - $total_payment - $results['bank_charge'] - $total_ppn + $total_pph) ?>">
+			<input type="hidden" name="kontrol" class="kontrol" value="<?= $kontrol_view ?>">
 
 			<div class="col-md-4">
 				<?php

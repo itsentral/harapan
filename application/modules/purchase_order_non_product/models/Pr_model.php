@@ -65,13 +65,14 @@ class Pr_model extends BF_Model
 
 	function generate_code($tgl)
 	{
-		$query = $this->db->query("SELECT MAX(no_po) as max_id FROM tr_purchase_order_non_product WHERE no_po LIKE '%P" . date('y', strtotime($tgl)) . "%'");
-		$row = $query->row_array();
+		// Prefix PNP (PO Non Product) dibedakan dari PO produk (P) karena tr_top_po dipakai bersama dengan kunci no_po
 		$thn = date('y', strtotime($tgl));
+		$query = $this->db->query("SELECT MAX(no_po) as max_id FROM tr_purchase_order_non_product WHERE no_po LIKE 'PNP" . $thn . "%'");
+		$row = $query->row_array();
 		$max_id = $row['max_id'];
-		$max_id1 = (int) substr($max_id, 3, 5);
+		$max_id1 = (int) substr($max_id, 5, 5);
 		$counter = $max_id1 + 1;
-		$idcust = "P" . $thn . str_pad($counter, 5, "0", STR_PAD_LEFT);
+		$idcust = "PNP" . $thn . str_pad($counter, 5, "0", STR_PAD_LEFT);
 		return $idcust;
 	}
 	function BuatNomor($tgl)
