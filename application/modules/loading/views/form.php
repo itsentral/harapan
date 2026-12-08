@@ -1,7 +1,8 @@
 <?php
 $isConfirm = (isset($mode) && $mode == 'confirm_qty');
 $isConfirmBerat = (isset($mode) && $mode == 'confirm_berat');
-$isApproval = (isset($mode) && $mode == 'approval'); $showCancelSisa = false; // ganti true untuk menampilkan fitur cancel sisa SPK
+$isApproval = (isset($mode) && $mode == 'approval');
+$showCancelSisa = true; // ganti true untuk menampilkan fitur cancel sisa SPK
 ?>
 <link rel="stylesheet" href="<?= base_url('assets/plugins/datatables/dataTables.bootstrap.css') ?>">
 
