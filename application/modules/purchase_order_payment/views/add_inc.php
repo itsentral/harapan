@@ -76,6 +76,14 @@
             <input type="text" name="nilai_ppn" id="" class="form-control form-control-sm text-right nilai_ppn auto_num" value="<?= number_format($results['nilai_ppn'], 2) ?>" readonly>
         </div>
     </div>
+    <?php if (!empty($results['biaya_kirim']) && $results['biaya_kirim'] > 0) : ?>
+        <div class="col-md-6">
+            <div class="form-group">
+                <label for="">Biaya Kirim <small class="text-muted">(proporsional qty incoming)</small></label>
+                <input type="text" name="biaya_kirim" id="" class="form-control form-control-sm text-right biaya_kirim" value="<?= number_format($results['biaya_kirim'], 2) ?>" readonly>
+            </div>
+        </div>
+    <?php endif; ?>
     <div class="col-md-6">
         <div class="form-group">
             <label for="">Total Invoice</label>

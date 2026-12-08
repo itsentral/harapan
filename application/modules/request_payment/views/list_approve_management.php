@@ -479,6 +479,9 @@ endforeach;
                                     $this->db->from('tr_purchase_order');
                                     $this->db->where_in('no_surat', $exp_id_po);
                                     $get_po_note = $this->db->get()->result();
+                                    // PO Non Product (id_po = no_po PNP...)
+                                    $get_po_note_np = $this->db->select('note')->from('tr_purchase_order_non_product')->where_in('no_po', $exp_id_po)->get()->result();
+                                    $get_po_note = array_merge($get_po_note, $get_po_note_np);
 
                                     foreach ($get_po_note as $item_po_note) {
                                         $po_note[] = $item_po_note->note;

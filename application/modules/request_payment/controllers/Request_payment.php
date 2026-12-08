@@ -2075,7 +2075,10 @@ class Request_payment extends Admin_Controller
 							tr_purchase_order a
 							LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
 						WHERE
-							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "')
+							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "') GROUP BY b.nama
+						UNION ALL
+						SELECT b.nama as nm_supplier FROM tr_purchase_order_non_product a LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
+						WHERE a.no_po IN ('" . str_replace(",", "','", $no_po) . "')
 						GROUP BY b.nama
 					")->result();
 					foreach ($get_supplier as $item_supplier) {
@@ -2356,7 +2359,10 @@ class Request_payment extends Admin_Controller
 							tr_purchase_order a
 							LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
 						WHERE
-							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "')
+							a.no_surat IN ('" . str_replace(",", "','", $no_po) . "') GROUP BY b.nama
+						UNION ALL
+						SELECT b.nama as nm_supplier FROM tr_purchase_order_non_product a LEFT JOIN new_supplier b ON b.kode_supplier = a.id_suplier
+						WHERE a.no_po IN ('" . str_replace(",", "','", $no_po) . "')
 						GROUP BY b.nama
 					")->result();
 					foreach ($get_supplier as $item_supplier) {

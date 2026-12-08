@@ -409,6 +409,27 @@ class Incoming_departemen extends Admin_Controller
 				'status' => 'IN PARSIAL'
 			);
 
+			// Jurnal incoming PO Non Product: Dr COA item PR / Cr Uang Muka / Cr Unbill.
+			// Dihitung sebelum simpan supaya COA kosong bisa ditolak tanpa menyimpan data apa pun.
+			$items_np = array();
+			foreach ($addInMat as $valx) {
+				if (isset($valx['tipe_po']) && $valx['tipe_po'] == 'PO') {
+					$qty_np = (float) str_replace(',', '', $valx['qty_in']);
+					if ($qty_np > 0) {
+						$items_np[$valx['id']] = (isset($items_np[$valx['id']]) ? $items_np[$valx['id']] : 0) + $qty_np;
+					}
+				}
+			}
+			$this->load->library('Np_incoming_jurnal');
+			$jurnal_np = $this->np_incoming_jurnal->hitung($items_np);
+			if (!empty($jurnal_np['error'])) {
+				echo json_encode(array(
+					'pesan'  => $jurnal_np['error'],
+					'status' => 0
+				));
+				return;
+			}
+
 			// print_r($ArrUpdate);
 			// print_r($ArrDeatilAdj);
 			// print_r($ArrDeatilChk);
@@ -464,6 +485,12 @@ class Incoming_departemen extends Admin_Controller
 			// 	print_r($this->db->error($warehouse_adjustment_check));
 			// 	exit;
 			// }
+
+			$post_jurnal_np = $this->np_incoming_jurnal->post($jurnal_np, $kode_trans, $tanggal);
+			if (!$post_jurnal_np) {
+				print_r($this->db->error());
+				exit;
+			}
 			$this->db->trans_complete();
 		}
 

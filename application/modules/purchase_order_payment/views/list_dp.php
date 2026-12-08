@@ -46,7 +46,7 @@
                         $sts = '<div class="badge bg-green">Belum Lunas</div>';
                         $close = 1;
 
-                        $get_invoice = $this->db->get_where('tr_invoice_po', ['no_po' => $item['no_surat'], 'id_top' => $item['id_top']])->row();
+                        $get_invoice = $this->db->get_where('tr_invoice_po', ['no_po' => $item['inv_key'], 'id_top' => $item['id_top']])->row();
                         $check_payment_approve = $this->db->get_where('payment_approve', ['no_doc' => $get_invoice->id, 'status' => 2])->result();
 
                         if (count($check_payment_approve) > 0) {
@@ -77,9 +77,9 @@
 
 
                     $view_btn = '';
-                    $req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['no_surat'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
+                    $req_pay_btn = '<button type="button" class="btn btn-sm btn-primary req_app" style="margin-left: 0.5rem" title="Request Payment" data-no_po="' . $item['inv_key'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp"><i class="fa fa-arrow-up"></i></button>';
                     if ($close == 1) {
-                        $get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['no_surat'], 'id_top' => $item['id_top']])->row_array();
+                        $get_invoice = $this->db->select('id')->get_where('tr_invoice_po', ['no_po' => $item['inv_key'], 'id_top' => $item['id_top']])->row_array();
 
                         $view_btn = '<button type="button" class="btn btn-sm btn-info view" data-id="' . $get_invoice['id'] . '" data-id_top="' . $item['id_top'] . '" data-tipe="dp" title="view"><i class="fa fa-eye"></i></button>';
                         $req_pay_btn = '';
@@ -96,7 +96,7 @@
                     $get_invoice = $this->db->select('a.*')
                         ->from('tr_invoice_po a')
                         ->where('a.id_top', $item['id_top'])
-                        ->like('a.no_po', $item['no_surat'])
+                        ->like('a.no_po', $item['inv_key'])
                         ->get()
                         ->result();
 

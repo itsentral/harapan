@@ -1,5 +1,6 @@
 <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 <input type="hidden" name="tipe_req" value="dp">
+<input type="hidden" name="no_po" value="<?= $inv_key ?>">
 <input type="hidden" name="id_top" value="<?= $id_top ?>">
 <div class="row">
     <div class="col-md-6">
@@ -59,7 +60,7 @@
     <div class="col-md-6">
         <div class="form-group">
             <label for="">Value DP</label>
-            <input type="text" name="value_dp" id="" class="form-control form-control-sm text-right value_dp" value="<?= number_format($get_top->nilai) ?>" readonly>
+            <input type="text" name="value_dp" id="" class="form-control form-control-sm text-right value_dp" value="<?= number_format((isset($value_top) ? $value_top : $get_top->nilai), 2) ?>" readonly>
         </div>
     </div>
     <div class="col-md-6">

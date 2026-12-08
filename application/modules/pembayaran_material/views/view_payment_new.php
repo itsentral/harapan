@@ -48,6 +48,12 @@ foreach ($results['result_payment'] as $item) {
 			$nm_supplier[] = $item_supplier->nama;
 		}
 	}
+
+	// Fallback: PO Non Product tidak ada di tr_purchase_order, ambil supplier dari invoice
+	if (!empty($get_rec_invoice) && strpos((string) $get_rec_invoice->no_po, 'PNP') === 0 && trim((string) $get_rec_invoice->id_supplier) !== '' && !isset($kode_supplier[trim((string) $get_rec_invoice->id_supplier)])) {
+		$kode_supplier[trim((string) $get_rec_invoice->id_supplier)] = trim((string) $get_rec_invoice->id_supplier);
+		$nm_supplier[] = trim((string) $get_rec_invoice->nm_supplier);
+	}
 }
 ?>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/chosen/1.8.7/chosen.min.css" integrity="sha512-yVvxUQV0QESBt1SyZbNJMAwyKvFTLMyXSyBHDO4BG5t7k/Lw34tyqlSDlKIrIENIzCl+RVUNjmCPG+V/GMesRw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -236,6 +242,11 @@ foreach ($results['result_payment'] as $item) {
 							foreach ($get_nm_supplier as $item_supplier) {
 								$nm_supplier[] = $item_supplier->nm_supplier;
 							}
+						}
+
+						// Fallback: PO Non Product, ambil nama supplier dari invoice
+						if (empty($nm_supplier) && !empty($get_rec_invoice) && strpos((string) $get_rec_invoice->no_po, 'PNP') === 0 && trim((string) $get_rec_invoice->nm_supplier) !== '') {
+							$nm_supplier[] = trim((string) $get_rec_invoice->nm_supplier);
 						}
 
 						$nm_supplier = implode(', ', $nm_supplier);

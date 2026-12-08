@@ -880,6 +880,12 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 			subtotal = subtotal.split(',').join('');
 			subtotal = parseFloat(subtotal);
 		}
+		// Dasar TOP tanpa biaya kirim: biaya kirim ditagih proporsional di Receive Invoice Incoming
+		var kirim_top = $('#kirim').val();
+		kirim_top = (kirim_top == '' || kirim_top == null) ? 0 : parseFloat(kirim_top.split(',').join(''));
+		if (!isNaN(kirim_top)) {
+			subtotal = subtotal - kirim_top;
+		}
 
 		var progress = $(this).val();
 		if (progress == '' || progress == null) {
@@ -905,6 +911,12 @@ $ENABLE_DELETE  = has_permission('Purchase_Request.Delete');
 		} else {
 			subtotal = subtotal.split(',').join('');
 			subtotal = parseFloat(subtotal);
+		}
+		// Dasar TOP tanpa biaya kirim: biaya kirim ditagih proporsional di Receive Invoice Incoming
+		var kirim_top = $('#kirim').val();
+		kirim_top = (kirim_top == '' || kirim_top == null) ? 0 : parseFloat(kirim_top.split(',').join(''));
+		if (!isNaN(kirim_top)) {
+			subtotal = subtotal - kirim_top;
 		}
 
 		var nilai_top = $(this).val();

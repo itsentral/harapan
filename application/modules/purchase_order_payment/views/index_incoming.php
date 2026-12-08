@@ -67,8 +67,6 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 <!-- page script -->
 <script>
-	
-
 	$(document).on('click', '.checkbx', function() {
 
 		var tipe = '';
@@ -116,13 +114,13 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 			},
 			cache: false,
 			success: function(result) {
-				if(tipe == 'dp') {
+				if (tipe == 'dp') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Down Payment (DP)');
 				}
-				if(tipe == 'pro') {
+				if (tipe == 'pro') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Progress');
 				}
-				if(tipe == 'ret') {
+				if (tipe == 'ret') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Retensi');
 				}
 				$('.save_btn_modal').show();
@@ -166,7 +164,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 		});
 	});
 
-	$(document).on('click', '.view', function(){
+	$(document).on('click', '.view', function() {
 		var id = $(this).data('id');
 		var id_top = $(this).data('id_top');
 		var tipe = $(this).data('tipe');
@@ -180,21 +178,21 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 				'tipe': tipe
 			},
 			cache: false,
-			success: function(result){
-				if(tipe == 'dp') {
+			success: function(result) {
+				if (tipe == 'dp') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Down Payment (DP)');
 				}
-				if(tipe == 'pro') {
+				if (tipe == 'pro') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Progress');
 				}
-				if(tipe == 'ret') {
+				if (tipe == 'ret') {
 					$('.modal-title').html('<i class="fa fa-users"></i> Receive Invoice Retensi');
 				}
 				$('.save_btn_modal').hide();
 				$('#ModalView').html(result);
 				$('#dialog-popup').modal('show');
 			},
-			error: function(result){
+			error: function(result) {
 				swal({
 					title: 'Error !',
 					text: 'Please try again later !',
@@ -204,7 +202,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 		});
 	});
 
-	$(document).on('click', '.view_inc', function(){
+	$(document).on('click', '.view_inc', function() {
 		var id = $(this).data('id');
 
 		$.ajax({
@@ -214,7 +212,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 				'id': id
 			},
 			cache: false,
-			success: function(result){
+			success: function(result) {
 
 				$('.modal-title').html('Receive Invoice Incoming');
 
@@ -222,7 +220,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 				$('#ModalView').html(result);
 				$('#dialog-popup').modal('show');
 			},
-			error: function(result){
+			error: function(result) {
 				swal({
 					title: 'Error !',
 					text: 'Please try again later !',
@@ -232,7 +230,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 		});
 	});
 
-	$(document).on('click', '.list_dp', function(){
+	$(document).on('click', '.list_dp', function() {
 		var no_po = $(this).data('no_po');
 
 		$.ajax({
@@ -243,10 +241,10 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 			},
 			cache: false,
 			dataType: "JSON",
-			success: function(result){
-				
+			success: function(result) {
+
 			},
-			error: function(result){
+			error: function(result) {
 
 			}
 		})
@@ -290,7 +288,7 @@ $ENABLE_DELETE  = has_permission('Purchase_Order.Delete');
 							} else {
 								swal({
 									title: 'Failed !',
-									text: 'PO Invoice has not been saved !',
+									text: (result.pesan) ? result.pesan : 'PO Invoice has not been saved !',
 									type: 'error'
 								});
 							}

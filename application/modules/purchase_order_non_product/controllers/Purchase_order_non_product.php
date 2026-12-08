@@ -1056,6 +1056,39 @@ class Purchase_order_non_product extends Admin_Controller
 		$isi = number_format($val1 + $diskontotal);
 		echo "<input readonly type='text' value='" . $isi . "' class='form-control' id='diskontotal'  onkeyup required name='diskontotal' >";
 	}
+	/**
+	 * Incoming Departemen (warehouse_adjustment kategori 'incoming non rutin') untuk satu PO Non Product.
+	 * no_ipp berisi no_surat PO, dan detail menunjuk ke dt_trans_po_non_product lewat id_po_detail.
+	 *
+	 * @param object $po baris tr_purchase_order_non_product (butuh no_po & no_surat)
+	 * @return array baris [kode_trans, qty_oke]
+	 */
+	private function get_incoming_departemen_np($po)
+	{
+		static $cache = [];
+		if (isset($cache[$po->no_po])) {
+			return $cache[$po->no_po];
+		}
+
+		$cache[$po->no_po] = [];
+		if (empty($po->no_surat)) {
+			return $cache[$po->no_po];
+		}
+
+		$cache[$po->no_po] = $this->db->query("
+			SELECT a.kode_trans, SUM(b.qty_oke) AS qty_oke
+			FROM warehouse_adjustment a
+			JOIN warehouse_adjustment_detail b ON b.kode_trans = a.kode_trans
+			JOIN dt_trans_po_non_product d ON d.id = b.id_po_detail AND d.no_po = ?
+			WHERE a.category = 'incoming non rutin' AND a.no_ipp = ?
+				AND (b.tipe_po = 'PO' OR b.tipe_po IS NULL)
+			GROUP BY a.kode_trans
+			ORDER BY a.kode_trans
+		", [$po->no_po, $po->no_surat])->result();
+
+		return $cache[$po->no_po];
+	}
+
 	function CariTPajak()
 	{
 		$taxtotal = str_replace(',', '', $_GET['taxtotal']);
@@ -3475,10 +3508,15 @@ class Purchase_order_non_product extends Admin_Controller
 					foreach ($get_no_incoming_warehouse as $item_incoming) {
 						$incoming_no[] = $item_incoming->kode_trans;
 					}
-					$incoming_no = implode(', ', $incoming_no);
-				} else {
-					$incoming_no = '';
 				}
+
+				// Incoming Departemen (incoming non rutin) menyimpan no_ipp = no_surat PO Non Product.
+				// Dicocokkan juga lewat id detail PO supaya tidak tertukar dengan PO biasa ber-no_surat sama.
+				foreach ($this->get_incoming_departemen_np($item) as $item_incoming) {
+					$incoming_no[] = $item_incoming->kode_trans;
+				}
+
+				$incoming_no = implode(', ', array_unique($incoming_no));
 			}
 
 			// Menentukan status progress PO
@@ -3519,6 +3557,11 @@ class Purchase_order_non_product extends Admin_Controller
 
 					foreach ($get_ttl_incoming as $item_ttl_incoming) {
 						$ttl_qty_incoming += $item_ttl_incoming->qty_oke;
+					}
+
+					// Qty dari Incoming Departemen (no_ipp = no_surat PO Non Product)
+					foreach ($this->get_incoming_departemen_np($item) as $item_incoming) {
+						$ttl_qty_incoming += $item_incoming->qty_oke;
 					}
 				}
 
