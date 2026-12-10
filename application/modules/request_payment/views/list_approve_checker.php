@@ -405,7 +405,11 @@ endforeach;
                             foreach ($data as $item_periodik) :
                                 if ($item_periodik->tipe == 'periodik') {
                                     echo '<tr>';
-                                    echo '<td>' . $item_periodik->no_doc . '</td>';
+                                    // Periodik ditampilkan per item: nomor item di atas, batch asalnya di bawah.
+                                    // Baris lama yang belum punya no_item tetap menampilkan nomor batch saja.
+                                    echo '<td>' . (!empty($item_periodik->periodik_no_item)
+                                        ? $item_periodik->periodik_no_item . '<br><small class="text-muted">Batch ' . $item_periodik->no_doc . '</small>'
+                                        : $item_periodik->no_doc) . '</td>';
                                     echo '<td>' . $item_periodik->nama . '</td>';
                                     echo '<td>' . $item_periodik->tgl_doc . '</td>';
                                     echo '<td>' . $item_periodik->keperluan . '</td>';
