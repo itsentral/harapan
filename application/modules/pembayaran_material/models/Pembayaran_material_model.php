@@ -809,6 +809,58 @@ class Pembayaran_material_model extends BF_Model
 
 			endif;
 
+			// Pembayaran Periodik. Perlakuannya mengikuti jurnal periodik yang sudah ada di
+			// Request_payment::save_payment(): Dr COA item (tr_pengajuan_rutin_detail.coa), Cr bank.
+			//
+			// Detail diambil dari payment_approve_details lewat payment_id, BUKAN lewat no_doc:
+			// payment_approve.no_doc berisi nomor batch (BP-...), sedangkan satu batch bisa berisi
+			// beberapa item yang masing-masing punya pembayaran sendiri.
+			if ($item_payment->tipe == 'periodik') :
+
+				$this->db->select('coa, keterangan, total');
+				$this->db->from('payment_approve_details');
+				$this->db->where('payment_id', $item_payment->id);
+				$detail_periodik = $this->db->get()->result_array();
+
+				$coa_list_periodik = array_unique(array_filter(array_column($detail_periodik, 'coa')));
+				$coa_map_periodik  = [];
+
+				if (!empty($coa_list_periodik)) {
+					$this->accounting->select('a.no_perkiraan, a.nama');
+					$this->accounting->from('coa_master a');
+					$this->accounting->where_in('a.no_perkiraan', $coa_list_periodik);
+
+					foreach ($this->accounting->get()->result_array() as $row) {
+						$coa_map_periodik[$row['no_perkiraan']] = $row['nama'];
+					}
+				}
+
+				$sum_periodik = 0;
+				foreach ($detail_periodik as $row) {
+					$nilai = (float) $row['total'];
+					if ($nilai <= 0 || empty($row['coa'])) {
+						continue;
+					}
+
+					$addRow(
+						$row['coa'],
+						$coa_map_periodik[$row['coa']] ?? $row['coa'],
+						$row['keterangan'] ?: ('Periodik ' . $item_payment->no_doc),
+						$nilai,
+						0
+					);
+
+					$sum_periodik += $nilai;
+				}
+
+				if ($sum_periodik > 0) {
+					$ttl_debit       += $sum_periodik;
+					$total_bank_main += $sum_periodik;
+					$ket_bank[]       = 'Periodik ' . $item_payment->no_doc;
+				}
+
+			endif;
+
 		endforeach;
 
 		$ppn_pending = 0;

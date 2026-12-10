@@ -2972,6 +2972,59 @@ class Request_payment extends Admin_Controller
 				}
 
 				if ($item->tipe == 'Periodik') {
+					// $item->no_doc di sini nomor item (PI-...) untuk pengajuan baru, atau nomor batch
+					// untuk batch lama yang detailnya belum punya no_item -- keduanya dicocokkan sekaligus.
+					$key_periodik = $this->db->escape($item->no_doc);
+					$this->db->select('b.id, b.no_doc, b.nilai, b.keterangan, b.nama, b.bank_id, b.accnumber, b.accname, a.tanggal_doc, c.nm_lengkap');
+					$this->db->from('tr_pengajuan_rutin_detail b');
+					$this->db->join('tr_pengajuan_rutin a', 'a.no_doc = b.no_doc');
+					$this->db->join('users c', 'c.id_user = a.created_by', 'left');
+					$this->db->where('b.item_status', 1);
+					$this->db->where('(b.id_payment = "0" OR b.id_payment IS NULL)', null, false);
+					$this->db->where('(b.no_item = ' . $key_periodik . ' OR (b.no_item IS NULL AND b.no_doc = ' . $key_periodik . '))', null, false);
+					$get_periodik = $this->db->get()->result();
+
+					if (empty($get_periodik)) {
+						$this->db->trans_rollback();
+
+						echo json_encode([
+							'status' => 0,
+							'msg' => 'Dokumen periodik ' . $item->no_doc . ' tidak ditemukan atau sudah diajukan !'
+						]);
+						return;
+					}
+
+					foreach ($get_periodik as $dtl) {
+						// Disisipkan satu per satu, bukan lewat $arr_insert, karena id_payment di detail
+						// harus diisi dengan id baris request_payment yang baru saja dibuat.
+						$this->db->insert('request_payment', [
+							// no_doc tetap nomor batch: save_approval dan reject_approval mencocokkan
+							// baris ini dengan (no_doc, ids).
+							'no_doc' => $dtl->no_doc,
+							'nama' => $dtl->nm_lengkap,
+							'tgl_doc' => $dtl->tanggal_doc,
+							'keperluan' => trim((string) $dtl->keterangan) !== '' ? $dtl->keterangan : $dtl->nama,
+							'tipe' => 'periodik',
+							'jumlah' => $dtl->nilai,
+							'status' => 0,
+							'tanggal' => $tanggal_pembayaran,
+							'created_by' => $this->auth->user_name(),
+							'created_on' => date('Y-m-d H:i:s'),
+							'bank_id' => $dtl->bank_id,
+							'accnumber' => $dtl->accnumber,
+							'accname' => $dtl->accname,
+							'ids' => $dtl->id,
+							'currency' => 'IDR',
+							'admin_bank' => 0,
+							'total_pph' => 0
+						]);
+
+						$this->db->update('tr_pengajuan_rutin_detail', [
+							'id_payment' => $this->db->insert_id(),
+							'sts_reject' => 0,
+							'sts_reject_manage' => 0
+						], ['id' => $dtl->id]);
+					}
 				}
 
 				if ($item->tipe == 'Cash') {
@@ -3124,13 +3177,21 @@ class Request_payment extends Admin_Controller
 				}
 
 				if ($item->tipe == 'Periodik') {
+					// Reject Finance sekarang per item, bukan per batch. Sebelumnya header
+					// tr_pengajuan_rutin disetel status 9 + sts_reject sehingga SELURUH isi batch ikut
+					// ditolak -- tidak benar lagi karena satu batch bisa Partially Approved.
+					// item_status dibiarkan 1 (keputusan approver tidak dibatalkan oleh Finance), jadi
+					// item kembali muncul di daftar Request Payment dan bisa diajukan ulang.
 					$data_reject = [
-						'status' => '9',
+						'id_payment' => null,
 						'sts_reject' => '1',
-						'reject_ket' => $reject_reason
+						'sts_reject_manage' => 0,
+						'reject_reason' => $reject_reason
 					];
 
-					$update_reject_periodik = $this->db->update('tr_pengajuan_rutin', $data_reject, ['no_doc' => $item->no_doc]);
+					$key_periodik = $this->db->escape($item->no_doc);
+					$this->db->where('(no_item = ' . $key_periodik . ' OR (no_item IS NULL AND no_doc = ' . $key_periodik . '))', null, false);
+					$update_reject_periodik = $this->db->update('tr_pengajuan_rutin_detail', $data_reject);
 					if (!$update_reject_periodik) {
 						$this->db->trans_rollback();
 

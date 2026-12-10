@@ -84,6 +84,31 @@ class Budget_periodik_model extends BF_Model
 			return false;
 		}
 	}
+	/**
+	 * Berapa kali tiap item budget sudah terpakai: masa_awal (sebelum sistem) ditambah item
+	 * pengajuan yang sudah disetujui approver (item_status selain 0 menunggu dan 8 ditolak).
+	 * Dipakai form budget untuk menampilkan pemakaian dan mencegah masa berlaku diisi lebih
+	 * kecil dari yang sudah jalan.
+	 *
+	 * Return: array id_budget => array(awal, sistem, total)
+	 */
+	public function GetBudgetUsage($key = '')
+	{
+		$this->db->select('b.id, b.masa_awal, COUNT(d.id) as dipakai');
+		$this->db->from($this->table_name . ' b');
+		$this->db->join('tr_pengajuan_rutin_detail d', 'd.id_budget = b.id AND d.item_status NOT IN (0, 8)', 'left', false);
+		if ($key != '') $this->db->where('b.departement', $key);
+		$this->db->group_by('b.id, b.masa_awal');
+		$query = $this->db->get();
+		$out = array();
+		foreach ($query ? $query->result() : array() as $r) {
+			$awal = (int) $r->masa_awal;
+			$sistem = (int) $r->dipakai;
+			$out[$r->id] = array('awal' => $awal, 'sistem' => $sistem, 'total' => $awal + $sistem);
+		}
+		return $out;
+	}
+
 	public function GetNewBudgetRutin($divisi)
 	{
 		$this->db->select('a.*, b.nm_dept, c.nama as nama_perkiraan');

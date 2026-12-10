@@ -87,7 +87,9 @@ class Request_payment_model extends BF_Model
                 $data = $this->db->query("SELECT a.id as ids,a.no_doc,a.nama,a.tgl_doc,a.informasi as keperluan, 'expense' as tipe,a.jumlah,null as tanggal,a.no_doc as id, bank_id, accnumber, accname, sts_reject, sts_reject_manage, reject_reason, id_kasbon, kurang_bayar FROM tr_expense a left join " . DBACC . ".coa_master as b on a.coa=b.no_perkiraan WHERE a.status=1 AND a.jumlah > 0 " . $where_date1 . " OR (a.id_kasbon IS NOT NULL AND a.kurang_bayar IS NOT NULL AND a.kurang_bayar > 0 AND a.status=1) GROUP BY a.no_doc")->result();
             }
             if ($tab == 'periodik') {
-                $data = $this->db->query(" SELECT b.id as ids,a.no_doc,c.nm_lengkap nama,a.tanggal_doc as tgl_doc,b.nama as keperluan, 'periodik' as tipe,b.nilai jumlah,null as tanggal,a.no_doc as id, b.bank_id, b.accnumber, b.accname, b.sts_reject, b.sts_reject_manage, b.reject_reason FROM tr_pengajuan_rutin a join tr_pengajuan_rutin_detail b on a.no_doc=b.no_doc left join users c on a.created_by = c.id_user WHERE a.status='1' and (b.id_payment='0' OR b.id_payment IS NULL)" . $where_date3)->result();
+                // Gating per item: b.item_status, bukan status header a.status. Batch periodik bisa
+                // Partially Approved, jadi header status 1 tidak berarti seluruh itemnya disetujui.
+                $data = $this->db->query(" SELECT b.id as ids,a.no_doc,c.nm_lengkap nama,a.tanggal_doc as tgl_doc,b.nama as keperluan, 'periodik' as tipe,b.nilai jumlah,null as tanggal,a.no_doc as id, b.bank_id, b.accnumber, b.accname, b.sts_reject, b.sts_reject_manage, b.reject_reason FROM tr_pengajuan_rutin a join tr_pengajuan_rutin_detail b on a.no_doc=b.no_doc left join users c on a.created_by = c.id_user WHERE b.item_status = 1 and (b.id_payment='0' OR b.id_payment IS NULL)" . $where_date3)->result();
             }
             if ($tab == 'direct_payment') {
                 $this->db->select('a.ids, a.no_doc, b.nm_lengkap as nama, a.tgl_doc, a.deskripsi as keperluan, "direct_payment" as tipe, a.grand_total as jumlah, "" as tgl, a.no_doc as id, a.bank as bank_id, a.bank_number as accnumber, a.bank_account as accname, a.sts_reject, a.sts_reject_manage, a.reject_reason');
@@ -105,6 +107,8 @@ class Request_payment_model extends BF_Model
                 // exit;
             }
         } else {
+            // Cabang periodik di union bawah memakai gating per item (b.item_status), sama seperti
+            // cabang $tab == 'periodik' di atas.
             $data    = $this->db->query("SELECT a.id as ids,a.no_doc,a.nama,a.tgl_doc,'Transportasi' as keperluan, 'transportasi' as tipe,(SELECT IF(SUM(aa.jumlah_kasbon) IS NULL, 0, SUM(aa.jumlah_kasbon)) FROM tr_transport aa WHERE aa.no_req = a.no_doc AND aa.req_payment = 0) as jumlah,null as tanggal,a.no_doc as id, a.bank_id, a.accnumber, a.accname, a.sts_reject, a.sts_reject_manage, a.reject_reason FROM tr_transport_req a WHERE a.status = 1 " . $where_date1 . "
             GROUP BY no_doc
             union all
@@ -114,7 +118,7 @@ class Request_payment_model extends BF_Model
             SELECT a.id as ids,a.no_doc,a.nama,a.tgl_doc,a.informasi as keperluan, 'expense' as tipe,a.jumlah,null as tanggal,a.no_doc as id, bank_id, accnumber, accname, sts_reject, sts_reject_manage, reject_reason FROM tr_expense a left join " . DBACC . ".coa_master as b on a.coa=b.no_perkiraan WHERE a.status=1 AND a.jumlah > 0  " . $where_date1 . "
             GROUP BY a.no_doc
             union all
-            SELECT b.id as ids,a.no_doc,c.nm_lengkap nama,a.tanggal_doc as tgl_doc,b.nama as keperluan, 'periodik' as tipe,b.nilai jumlah,null as tanggal,a.no_doc as id, b.bank_id, b.accnumber, b.accname, b.sts_reject, b.sts_reject_manage, b.reject_reason FROM tr_pengajuan_rutin a join tr_pengajuan_rutin_detail b on a.no_doc=b.no_doc left join users c on a.created_by = c.id_user WHERE a.status='1' and (b.id_payment='0' OR b.id_payment IS NULL) " . $where_date3 . "
+            SELECT b.id as ids,a.no_doc,c.nm_lengkap nama,a.tanggal_doc as tgl_doc,b.nama as keperluan, 'periodik' as tipe,b.nilai jumlah,null as tanggal,a.no_doc as id, b.bank_id, b.accnumber, b.accname, b.sts_reject, b.sts_reject_manage, b.reject_reason FROM tr_pengajuan_rutin a join tr_pengajuan_rutin_detail b on a.no_doc=b.no_doc left join users c on a.created_by = c.id_user WHERE b.item_status = 1 and (b.id_payment='0' OR b.id_payment IS NULL) " . $where_date3 . "
             ")->result();
         }
 
@@ -207,7 +211,10 @@ class Request_payment_model extends BF_Model
     /* EDITED BY HIKMAT A.R [18-08-2022] */
     public function GetListDataApproval($where = '')
     {
-        $data    = $this->db->query("SELECT a.* FROM request_payment a WHERE " . $where . " order by tanggal desc, tipe ,id")->result();
+        // periodik_no_item diambil lewat subquery, bukan JOIN: tr_pengajuan_rutin_detail juga punya
+        // kolom id, tanggal dan status, sedangkan ORDER BY di bawah dan sebagian $where pemanggil
+        // ("status <> 2") tidak memakai alias -- menambah tabel ke FROM akan membuatnya ambigu.
+        $data    = $this->db->query("SELECT a.*, (SELECT d.no_item FROM tr_pengajuan_rutin_detail d WHERE d.id = a.ids AND a.tipe = 'periodik') as periodik_no_item FROM request_payment a WHERE " . $where . " order by tanggal desc, tipe ,id")->result();
         return $data;
     }
 
@@ -678,8 +685,10 @@ class Request_payment_model extends BF_Model
                 } elseif ($item->tipe == 'nonpo') {
                     $get_sts_reject = $this->db->select('sts_reject')->get_where('tr_non_po_header', ['no_doc' => $item->no_doc])->row();
                 } elseif ($item->tipe == 'periodik') {
-                    // jika tabel periodik punya sts_reject di header, ganti tabel ini sesuai schema kamu
-                    $get_sts_reject = $this->db->select('sts_reject')->get_where('tr_pengajuan_rutin', ['no_doc' => $item->no_doc])->row();
+                    // Reject Finance dicatat per item di detail, bukan di header tr_pengajuan_rutin.
+                    // Header hanya ditandai sts_reject bila SELURUH item batch ditolak approver, jadi
+                    // membacanya di sini akan salah melabeli batch Partially Approved.
+                    $get_sts_reject = $this->db->select('sts_reject')->get_where('tr_pengajuan_rutin_detail', ['id' => $item->ids])->row();
                 }
 
                 if (!empty($get_sts_reject) && isset($get_sts_reject->sts_reject) && (string)$get_sts_reject->sts_reject === '1') {
@@ -889,27 +898,36 @@ class Request_payment_model extends BF_Model
                     
                     UNION ALL
 
+                    /* Periodik per item: satu baris per item yang sudah disetujui approver.
+                       Dikunci ke b.item_status (approval per item), bukan a.status (header) -- batch bisa
+                       Partially Approved. Item yang sudah diajukan Finance (id_payment terisi) disembunyikan.
+                       GROUP BY di bawah memakai COALESCE(no_item, no_doc) supaya batch lama yang belum
+                       punya no_item tetap tampil sebagai satu baris dengan nilai yang dijumlahkan. */
                     SELECT
-                        a.id as id,
-                        a.no_doc as no_dokumen,
+                        MIN(b.id) as id,
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc) as no_dokumen,
                         c.nm_lengkap as request_by,
                         "" as invoice_sup,
                         a.tanggal_doc as tgl_doc,
-                        a.keterangan as keperluan,
+                        CONCAT(GROUP_CONCAT(COALESCE(NULLIF(TRIM(b.keterangan), ""), b.nama) SEPARATOR ", "), " (Batch ", a.no_doc, ")") as keperluan,
                         "Periodik" as tipe,
-                        a.nilai_total as nilai_pengajuan
+                        SUM(b.nilai) as nilai_pengajuan
                     FROM
                         tr_pengajuan_rutin a 
                         JOIN tr_pengajuan_rutin_detail b ON b.no_doc = a.no_doc
                         LEFT JOIN users c ON c.id_user = a.created_by
                     WHERE
-                        a.status = "1" AND (
+                        b.item_status = 1 AND (b.id_payment = "0" OR b.id_payment IS NULL) AND (
                             a.no_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.no_item LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             c.nm_lengkap LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.tanggal_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
-                            a.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
-                            a.nilai_total LIKE "%' . $this->db->escape_str($search['value']) . '%"
+                            b.nama LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.nilai LIKE "%' . $this->db->escape_str($search['value']) . '%"
                         )
+                    GROUP BY
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc), a.no_doc, a.tanggal_doc, c.nm_lengkap
                     UNION ALL
 
                     SELECT
@@ -1021,27 +1039,36 @@ class Request_payment_model extends BF_Model
                     
                     UNION ALL
 
+                    /* Periodik per item: satu baris per item yang sudah disetujui approver.
+                       Dikunci ke b.item_status (approval per item), bukan a.status (header) -- batch bisa
+                       Partially Approved. Item yang sudah diajukan Finance (id_payment terisi) disembunyikan.
+                       GROUP BY di bawah memakai COALESCE(no_item, no_doc) supaya batch lama yang belum
+                       punya no_item tetap tampil sebagai satu baris dengan nilai yang dijumlahkan. */
                     SELECT
-                        a.id as id,
-                        a.no_doc as no_dokumen,
+                        MIN(b.id) as id,
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc) as no_dokumen,
                         c.nm_lengkap as request_by,
                         "" as invoice_sup,
                         a.tanggal_doc as tgl_doc,
-                        a.keterangan as keperluan,
+                        CONCAT(GROUP_CONCAT(COALESCE(NULLIF(TRIM(b.keterangan), ""), b.nama) SEPARATOR ", "), " (Batch ", a.no_doc, ")") as keperluan,
                         "Periodik" as tipe,
-                        a.nilai_total as nilai_pengajuan
+                        SUM(b.nilai) as nilai_pengajuan
                     FROM
                         tr_pengajuan_rutin a 
                         JOIN tr_pengajuan_rutin_detail b ON b.no_doc = a.no_doc
                         LEFT JOIN users c ON c.id_user = a.created_by
                     WHERE
-                        a.status = "1" AND (
+                        b.item_status = 1 AND (b.id_payment = "0" OR b.id_payment IS NULL) AND (
                             a.no_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.no_item LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             c.nm_lengkap LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
                             a.tanggal_doc LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
-                            a.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
-                            a.nilai_total LIKE "%' . $this->db->escape_str($search['value']) . '%"
+                            b.nama LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.keterangan LIKE "%' . $this->db->escape_str($search['value']) . '%" OR
+                            b.nilai LIKE "%' . $this->db->escape_str($search['value']) . '%"
                         )
+                    GROUP BY
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc), a.no_doc, a.tanggal_doc, c.nm_lengkap
                     UNION ALL
 
                     SELECT
@@ -1406,7 +1433,12 @@ class Request_payment_model extends BF_Model
 
             if ($item['tipe'] == 'periodik') {
 
-                $dtl_get                 = $this->db->get_where('tr_pengajuan_rutin_detail', ['no_doc' => $item['no_doc']])->result_array();
+                // request_payment.ids menunjuk satu baris detail. Mengambil lewat no_doc akan menarik
+                // SELURUH item batch, termasuk yang tidak ikut diajukan di pembayaran ini.
+                // Fallback ke no_doc hanya untuk baris lama yang ids-nya kosong.
+                $dtl_get = !empty($item['ids'])
+                    ? $this->db->get_where('tr_pengajuan_rutin_detail', ['id' => $item['ids']])->result_array()
+                    : $this->db->get_where('tr_pengajuan_rutin_detail', ['no_doc' => $item['no_doc']])->result_array();
 
                 foreach ($dtl_get as $dtl) {
                     $id_detail = $this->Request_payment_model->generate_id_detail($no2);
@@ -1684,20 +1716,24 @@ class Request_payment_model extends BF_Model
                     
                     UNION ALL
 
+                    /* Periodik per item, disamakan dengan get_data_req_payment supaya isi Excel
+                       sama persis dengan yang tampil di layar. */
                     SELECT
-                        a.id as id,
-                        a.no_doc as no_dokumen,
+                        MIN(b.id) as id,
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc) as no_dokumen,
                         c.nm_lengkap as request_by,
                         a.tanggal_doc as tgl_doc,
-                        a.keterangan as keperluan,
+                        CONCAT(GROUP_CONCAT(COALESCE(NULLIF(TRIM(b.keterangan), ""), b.nama) SEPARATOR ", "), " (Batch ", a.no_doc, ")") as keperluan,
                         "Periodik" as tipe,
-                        a.nilai_total as nilai_pengajuan
+                        SUM(b.nilai) as nilai_pengajuan
                     FROM
                         tr_pengajuan_rutin a 
                         JOIN tr_pengajuan_rutin_detail b ON b.no_doc = a.no_doc
                         LEFT JOIN users c ON c.id_user = a.created_by
                     WHERE
-                        a.status = "1"
+                        b.item_status = 1 AND (b.id_payment = "0" OR b.id_payment IS NULL)
+                    GROUP BY
+                        COALESCE(NULLIF(b.no_item, ""), a.no_doc), a.no_doc, a.tanggal_doc, c.nm_lengkap
                     UNION ALL
 
                     SELECT
