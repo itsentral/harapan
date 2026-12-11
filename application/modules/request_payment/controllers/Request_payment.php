@@ -27,6 +27,7 @@ class Request_payment extends Admin_Controller
 	{
 		parent::__construct();
 		$this->load->model(array('Request_payment/Request_payment_model', 'All/All_model', 'Jurnal_nomor/Jurnal_model'));
+		$this->load->helper('periodik'); // tautan lampiran periodik di detail_approve dan detail_approve_checker
 		$this->template->title('Manage Request Payment');
 		$this->template->page_icon('fa fa-table');
 		$this->status = array("0" => "Baru", "1" => "Disetujui", "2" => "Selesai");

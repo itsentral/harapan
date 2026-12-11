@@ -491,8 +491,8 @@ if ($type == 'expense') {
 									</td>
 									<td class="text-center">
 										<?php
-										if (file_exists('./assets/bayar_rutin/' . $dtl->doc_file) && $dtl->doc_file !== '') {
-											echo '<a href="' . base_url('./assets/bayar_rutin/') . $dtl->doc_file . '" target="_blank"><i class="fa fa-download"></i></a>';
+										if ($dtl->doc_file !== '' && periodik_doc_file($dtl->doc_file) !== '') {
+											echo '<a href="' . periodik_doc_url($dtl->doc_file) . '" target="_blank"><i class="fa fa-download"></i></a>';
 										}
 										?>
 									</td>
