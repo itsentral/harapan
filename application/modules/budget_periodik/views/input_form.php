@@ -139,7 +139,10 @@
 								<option value="1" <?= $r_masa > 0 ? 'selected' : '' ?>>Terbatas</option>
 							</select>
 							<div id="masa_wrap_<?=$idd;?>" class="<?= $r_masa > 0 ? '' : 'hidden' ?>" style="margin-top:4px">
-								<input type="number" min="<?= (int) $r_pakai['total'] ?>" class="form-control" name="masa_berlaku[]" id="masa_berlaku_<?=$idd;?>" value="<?= $r_masa ?>" placeholder="Jumlah kali">
+								<!-- Batas bawah dipasang sebagai data-min, bukan min: saat "Selalu" nilainya 0 sedangkan
+								     input ini tersembunyi, dan min HTML5 akan membuatnya invalid sekaligus tidak bisa
+								     difokuskan browser sehingga submit diblokir diam-diam. Validasi sebenarnya di save_data. -->
+								<input type="number" data-min="<?= (int) $r_pakai['total'] ?>" class="form-control" name="masa_berlaku[]" id="masa_berlaku_<?=$idd;?>" value="<?= $r_masa ?>" placeholder="Jumlah kali">
 							</div>
 							<!-- masa_awal tidak bisa diubah untuk item yang sudah ada: mengubahnya menggeser hitungan pembayaran yang sudah jalan -->
 							<input type="hidden" name="masa_awal[]" id="masa_awal_<?=$idd;?>" value="<?= $r_awal ?>">
@@ -390,7 +393,7 @@
 		var input = $("#masa_berlaku_"+nomor);
 		if(terbatas){
 			$("#masa_wrap_"+nomor).removeClass("hidden");
-			var min = parseInt(input.attr("min"), 10) || 0;
+			var min = parseInt(input.attr("data-min"), 10) || 0;
 			if((parseInt(input.val(), 10) || 0) < Math.max(1, min)){
 				input.val(Math.max(1, min));
 			}
