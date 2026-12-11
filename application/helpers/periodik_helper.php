@@ -116,6 +116,44 @@ if (!function_exists('periodik_batch_no')) {
 	}
 }
 
+if (!function_exists('periodik_doc_dir')) {
+	/**
+	 * Folder lampiran pengajuan periodik. Satu sumber kebenaran: dipakai saat upload dan saat dikirim
+	 * lewat Pengajuan_rutin::download_doc, supaya keduanya tidak pernah berbeda.
+	 */
+	function periodik_doc_dir()
+	{
+		return './uploads/periodik/';
+	}
+}
+
+if (!function_exists('periodik_doc_dir_legacy')) {
+	/**
+	 * Folder lama. Lampiran yang terlanjur tersimpan di sini tetap bisa dibuka: download_doc membaca
+	 * folder baru dulu, lalu jatuh ke sini. Upload baru tidak pernah masuk ke folder ini lagi.
+	 */
+	function periodik_doc_dir_legacy()
+	{
+		return './assets/bayar_rutin/';
+	}
+}
+
+if (!function_exists('periodik_doc_file')) {
+	/**
+	 * Lokasi file lampiran di disk: folder baru bila ada, selain itu folder lama.
+	 * Mengembalikan '' bila file tidak ditemukan di keduanya.
+	 */
+	function periodik_doc_file($file)
+	{
+		foreach (array(periodik_doc_dir(), periodik_doc_dir_legacy()) as $dir) {
+			if (is_file($dir . $file)) {
+				return $dir . $file;
+			}
+		}
+		return '';
+	}
+}
+
 if (!function_exists('periodik_doc_url')) {
 	/**
 	 * URL dokumen lampiran pengajuan periodik. Selalu lewat Pengajuan_rutin::download_doc

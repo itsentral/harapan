@@ -428,14 +428,15 @@ class Pengajuan_rutin extends Admin_Controller
 			return show_404();
 		}
 		$types = array('pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png');
-		$path = './assets/bayar_rutin/' . $file;
 		$valid = (bool) preg_match('/^[a-f0-9]{32}\.(pdf|jpe?g|png)$/', $file);
 		$row = null;
 		if ($valid) {
 			$q = $this->auditObserve($this->db->get_where('tr_pengajuan_rutin_detail', array('doc_file' => $file), 1));
 			$row = $q ? $q->row() : null;
 		}
-		if (!$valid || !$row || !is_file($path)) {
+		// folder baru dulu, lalu folder lama: lampiran yang diupload sebelum pindah folder tetap terbuka
+		$path = $valid ? periodik_doc_file($file) : '';
+		if (!$valid || !$row || $path === '') {
 			return show_404();
 		}
 		$ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
@@ -471,11 +472,12 @@ class Pengajuan_rutin extends Admin_Controller
 		if (empty($_FILES[$field]['name'])) {
 			return array(true, null);
 		}
-		if (!is_dir('./assets/bayar_rutin/')) {
-			mkdir('./assets/bayar_rutin/', 0755, true);
+		$dir = periodik_doc_dir();
+		if (!is_dir($dir)) {
+			mkdir($dir, 0755, true);
 		}
 		$this->load->library('upload');
-		$this->upload->initialize(array('upload_path' => './assets/bayar_rutin/', 'allowed_types' => 'pdf|jpg|jpeg|png', 'remove_spaces' => true, 'encrypt_name' => true));
+		$this->upload->initialize(array('upload_path' => $dir, 'allowed_types' => 'pdf|jpg|jpeg|png', 'remove_spaces' => true, 'encrypt_name' => true));
 		if (!$this->upload->do_upload($field)) {
 			return array(false, strip_tags($this->upload->display_errors('', '')));
 		}

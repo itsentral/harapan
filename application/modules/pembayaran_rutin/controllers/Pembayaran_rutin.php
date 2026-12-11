@@ -23,6 +23,7 @@ class Pembayaran_rutin extends Admin_Controller
     public function __construct() {
         parent::__construct();
         $this->load->model(array('All/All_model','Pembayaran_rutin/Pembayaran_rutin_model','Budget_coa/Budget_coa_model'));
+        $this->load->helper('periodik'); // tautan lampiran periodik di input_form
         $this->template->title('Master Pembayaran Rutin');
         $this->template->page_icon('fa fa-cubes');
         date_default_timezone_set('Asia/Bangkok');
